@@ -62,9 +62,12 @@ private final class AskedMargin {
         #expect((document.previewText != nil) != startsBesideAPreview)
     }
 
-    @Test(arguments: [EditorMode.live, .source])
+    @Test(arguments: [EditorMode.live, .source, .plain(isEditable: true)])
     func theMarginReportedClearEndsWhereTheTextStarts(mode: EditorMode) async throws {
-        let document = await openDocument(sample, liveEditLineLimit: mode == .source ? 1 : nil)
+        let document = await openDocument(
+            sample, mode: mode.kind == .plainText ? .plain(isEditable: false) : .read,
+            liveEditLineLimit: mode == .source ? 1 : nil
+        )
         let controller = document.controller
         func margin(width: CGFloat = 900) -> CGFloat { controller.leadingMargin(forWidth: width) }
         let asked = AskedMargin(of: controller)

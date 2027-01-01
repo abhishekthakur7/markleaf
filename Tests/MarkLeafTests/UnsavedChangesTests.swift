@@ -89,8 +89,7 @@ struct UnsavedChangesTests {
     func editsMadeAfterOthersWereGivenUpAreKeptLikeAny() async throws {
         let desk = try Desk()
         let a = try desk.file("a.md", "alpha"), b = try desk.file("b.md", "bravo")
-        let garbled = try desk.file("garbled.md", "")
-        try Data([0xFF]).write(to: garbled)
+        let missing = desk.folder.appendingPathComponent("missing.md")
         await desk.edit(a)
         desk.disk.held = ["a.md"]
         desk.answers.unsaved = .discard
@@ -100,7 +99,7 @@ struct UnsavedChangesTests {
         desk.answers.unsaved = .cancel
         reader.resume()
         try await wait { desk.answers.asked.count == 2 }
-        await desk.session.open(garbled)
+        await desk.session.open(missing)
         #expect(desk.session.fileURL == a)
         #expect(desk.shown == "MORE EDIT alpha")
         #expect(desk.session.hasUnsavedChanges)

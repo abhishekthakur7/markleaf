@@ -5,7 +5,7 @@ import SwiftUI
 struct DocumentWindowView: View {
     let model: AppModel
 
-    private var session: DocumentSession { model.session }
+    private var workspace: Workspace { model.workspace }
 
     var body: some View {
         Group {
@@ -14,16 +14,29 @@ struct DocumentWindowView: View {
             case .editorial: EditorialLayout(model: model)
             }
         }
-        .navigationTitle(session.title)
+        .navigationTitle(workspace.front.title)
         .frame(minWidth: 480, minHeight: 360)
-        .background(WindowCloseGuard { session.mayCloseWindow() })
+        .background(WindowCloseGuard { workspace.mayCloseWindow() })
+        .background { tabShortcuts }
         .alert("Something went wrong", isPresented: Binding(
-            get: { session.errorMessage != nil },
-            set: { if !$0 { session.errorMessage = nil } }
+            get: { workspace.errorMessage != nil },
+            set: { if !$0 { workspace.dismissError() } }
         )) {
             Button("OK") {}
         } message: {
-            Text(session.errorMessage ?? "")
+            Text(workspace.errorMessage ?? "")
         }
+    }
+
+    /// The second pair of shortcuts for the Window menu's tab items. The buttons are never seen.
+    private var tabShortcuts: some View {
+        Group {
+            Button("Show Next Tab") { workspace.selectNext() }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Show Previous Tab") { workspace.selectPrevious() }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
     }
 }

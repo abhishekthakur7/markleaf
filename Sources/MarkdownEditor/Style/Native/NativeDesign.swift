@@ -5,7 +5,8 @@ extension DesignDefinition {
         DesignDefinition(
             defaults: DocumentStyle(
                 design: .native, bodyFont: .system(.serif), headingFont: .system(.sans), codeFont: .system(.mono),
-                textSize: 18, lineSpacing: 1.6, lineWidth: 82
+                textSize: 18, lineSpacing: 1.6, lineWidth: 82,
+                plainTextFont: .system(.mono), plainTextSize: 14
             ),
             palette: DocumentStyle.Palette(
                 page: NativeColors.page.color,

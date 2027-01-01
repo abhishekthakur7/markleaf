@@ -7,45 +7,23 @@ struct PairingCard: View {
     let colors: PageColors
     let choose: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
-        Button(action: choose) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text("The First\nFrost")
-                    .font(Font(pairing.headingFont(ofSize: 26)))
-                    .lineLimit(2, reservesSpace: true)
-                    .minimumScaleFactor(0.8)
-                Text(Specimen.sentence)
-                    .font(Font(pairing.body.font(ofSize: 13.5)))
-                    .lineLimit(2, reservesSpace: true)
-                    .padding(.top, 7)
-                Spacer(minLength: 9)
-                Text(pairing.name).font(.system(size: 12, weight: .semibold))
-                Text(pairing.faceNames)
-                    .font(.system(size: 11))
-                    .foregroundStyle(colors.secondary)
-                    .lineLimit(1)
-            }
-            .multilineTextAlignment(.leading)
-            .padding(.horizontal, 14)
-            .padding(.top, 13)
-            .padding(.bottom, 10)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 184)
-            .background(colors.page, in: .rect(cornerRadius: 11))
-            .overlay {
-                RoundedRectangle(cornerRadius: 11)
-                    .strokeBorder(
-                        isChosen ? colors.accent : isHovered ? colors.secondary : colors.separator,
-                        lineWidth: isChosen ? 2 : 1
-                    )
-            }
-            .contentShape(.rect(cornerRadius: 11))
+        SheetCard(isChosen: isChosen, height: 184, colors: colors, choose: choose) {
+            Text("The First\nFrost")
+                .font(Font(pairing.headingFont(ofSize: 26)))
+                .lineLimit(2, reservesSpace: true)
+                .minimumScaleFactor(0.8)
+            Text(Specimen.sentence)
+                .font(Font(pairing.body.font(ofSize: 13.5)))
+                .lineLimit(2, reservesSpace: true)
+                .padding(.top, 7)
+            Spacer(minLength: 9)
+            Text(pairing.name).font(.system(size: 12, weight: .semibold))
+            Text(pairing.faceNames)
+                .font(.system(size: 11))
+                .foregroundStyle(colors.secondary)
+                .lineLimit(1)
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
         .accessibilityLabel("\(pairing.name), \(pairing.faceNames)")
-        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 }

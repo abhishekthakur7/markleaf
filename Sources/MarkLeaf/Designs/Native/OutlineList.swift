@@ -2,16 +2,29 @@ import AppKit
 import MarkdownEditor
 import SwiftUI
 
+/// Which of a document's sections are collapsed. It outlives the lists that show it, so that each
+/// tab finds its own as it was left.
+final class OutlineFolds {
+    fileprivate var collapsed: Set<String> = []
+    /// The file `collapsed` was made in.
+    fileprivate var documentURL: URL?
+}
+
 struct OutlineSidebar: NSViewRepresentable {
     let session: DocumentSession
+    let folds: OutlineFolds
+    let style: OutlineList.Style
 
     func makeCoordinator() -> OutlineList {
         let controller = session.documentController
         let outline = controller.outline
-        let list = OutlineList(undoTarget: controller.undoTarget, open: controller.scroll(to:))
-        follow({ outline.items }, for: list) { $0.show($1) }
-        follow({ outline.currentItemID }, for: list) { $0.mark($1) }
-        follow({ [session] in session.fileURL }, for: list) { $0.belong(to: $1) }
+        let list = OutlineList(
+            style: style, folds: folds, undoTarget: controller.undoTarget, open: controller.scroll(to:)
+        )
+        // Weakly, as what is followed keeps the closure, and a closed tab would never be let go.
+        follow({ [weak outline] in outline?.items ?? [] }, for: list) { $0.show($1) }
+        follow({ [weak outline] in outline?.currentItemID }, for: list) { $0.mark($1) }
+        follow({ [weak session] in session?.fileURL }, for: list) { $0.belong(to: $1) }
         return list
     }
 
@@ -22,33 +35,60 @@ struct OutlineSidebar: NSViewRepresentable {
     func updateNSView(_ view: NSScrollView, context: Context) {}
 }
 
-/// The outline as a sidebar list of sections that collapse. It has views only for the rows on screen,
+/// The outline as a list of sections that collapse. It has views only for the rows on screen,
 /// and a change of section touches only the two rows concerned, however long the document is.
 @MainActor
 final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+    enum Style {
+        /// The whole sidebar, under a heading of its own.
+        case sidebar
+        /// A part of the sidebar, whose heading is outside the list. The current section is told by
+        /// its colour alone.
+        case panel
+    }
+
     let scrollView = NSScrollView()
     private let tableView = SectionTableView()
     private let open: (DocumentOutline.Item) -> Void
     private var rows = OutlineRows([])
-    /// The sections not hidden in a collapsed one. They follow the table's header row.
+    private let style: Style
+    private let folds: OutlineFolds
+    private var topLevel = 1
+    /// The sections not hidden in a collapsed one. They follow the table's header row, if it has one.
     private var shown: [OutlineRows.Row] = []
-    private var collapsed: Set<String> = []
-    /// The file `collapsed` was made in.
-    private var documentURL: URL?
     private var currentID: DocumentOutline.Item.ID?
     /// The section whose row stands for the current one.
     private var markedID: DocumentOutline.Item.ID?
     /// Set while the list changes its selection itself, which is not the reader asking for anything.
     private var isUpdating = false
 
-    init(undoTarget: AnyObject, open: @escaping (DocumentOutline.Item) -> Void) {
+    private var headerRows: Int { style == .sidebar ? 1 : 0 }
+
+    init(
+        style: Style,
+        folds: OutlineFolds,
+        undoTarget: AnyObject,
+        open: @escaping (DocumentOutline.Item) -> Void
+    ) {
+        self.style = style
+        self.folds = folds
         self.open = open
         super.init()
         tableView.undoTarget = undoTarget
         tableView.addTableColumn(NSTableColumn())
         tableView.headerView = nil
-        tableView.style = .sourceList
+        tableView.style = style == .sidebar ? .sourceList : .plain
         tableView.floatsGroupRows = false
+        if style == .panel {
+            tableView.rowSizeStyle = .custom
+            tableView.rowHeight = 25
+            tableView.intercellSpacing = .zero
+            tableView.backgroundColor = .clear
+            tableView.selectionHighlightStyle = .none
+            tableView.setAccessibilityLabel("Outline")
+            scrollView.automaticallyAdjustsContentInsets = false
+            scrollView.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: 6, right: 0)
+        }
         tableView.dataSource = self
         tableView.delegate = self
         tableView.target = self
@@ -61,19 +101,20 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     func show(_ items: [DocumentOutline.Item]) {
         rows = OutlineRows(items)
+        topLevel = items.map(\.level).min() ?? 1
         reload()
     }
 
     /// Another file's sections start expanded. Its headings can arrive before or after this does.
     func belong(to url: URL?) {
-        guard url != documentURL else { return }
-        documentURL = url
-        collapsed = []
+        guard url != folds.documentURL else { return }
+        folds.documentURL = url
+        folds.collapsed = []
         reload()
     }
 
     private func reload() {
-        shown = rows.visible(collapsed: collapsed)
+        shown = rows.visible(collapsed: folds.collapsed)
         updating { tableView.reloadData() }
         mark(currentID)
     }
@@ -96,11 +137,11 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     private func tableRow(of id: DocumentOutline.Item.ID?) -> Int? {
-        id.flatMap { shown.position(of: $0) }.map { $0 + 1 }
+        id.flatMap { shown.position(of: $0) }.map { $0 + headerRows }
     }
 
     private func section(atRow row: Int) -> OutlineRows.Row? {
-        shown.indices.contains(row - 1) ? shown[row - 1] : nil
+        shown.indices.contains(row - headerRows) ? shown[row - headerRows] : nil
     }
 
     private func updating(_ change: () -> Void) {
@@ -110,15 +151,15 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     @objc private func toggle(_ button: NSButton) {
-        collapsed.formSymmetricDifference([rows.path(of: button.tag)])
+        folds.collapsed.formSymmetricDifference([rows.path(of: button.tag)])
         let before = shown
-        shown = rows.visible(collapsed: collapsed)
+        shown = rows.visible(collapsed: folds.collapsed)
         let gone = before.indices.filter { shown.position(of: before[$0].id) == nil }
         let new = shown.indices.filter { before.position(of: shown[$0].id) == nil }
         updating {
             tableView.beginUpdates()
-            tableView.removeRows(at: IndexSet(gone.map { $0 + 1 }), withAnimation: .effectFade)
-            tableView.insertRows(at: IndexSet(new.map { $0 + 1 }), withAnimation: .effectFade)
+            tableView.removeRows(at: IndexSet(gone.map { $0 + headerRows }), withAnimation: .effectFade)
+            tableView.insertRows(at: IndexSet(new.map { $0 + headerRows }), withAnimation: .effectFade)
             tableView.endUpdates()
             // For the chevrons.
             tableView.reloadData(
@@ -153,15 +194,19 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     // MARK: Rows
 
     func numberOfRows(in tableView: NSTableView) -> Int {
-        shown.count + 1
+        shown.count + headerRows
     }
 
     func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
-        row == 0
+        row < headerRows
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        row > 0
+        row >= headerRows
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        style == .panel && row >= headerRows ? HoverRowView() : nil
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -173,33 +218,40 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
             return header
         }
         let identifier = NSUserInterfaceItemIdentifier("section")
-        let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? SectionCell ?? SectionCell()
+        let cell = tableView.makeView(withIdentifier: identifier, owner: nil) as? SectionCell
+            ?? SectionCell(style: style)
         cell.identifier = identifier
         cell.chevron.target = self
         cell.chevron.action = #selector(toggle)
         cell.show(
             section,
-            isCollapsed: section.hasSubsections && collapsed.contains(rows.path(of: section.id)),
+            level: section.item.level - topLevel,
+            isCollapsed: section.hasSubsections && folds.collapsed.contains(rows.path(of: section.id)),
             isCurrent: section.id == markedID
         )
         return cell
     }
 }
 
-private final class SectionCell: NSTableCellView {
+private final class SectionCell: NSTableCellView, HoverAware {
     private static let indentation: CGFloat = 14
+    private static let panelIndentation: CGFloat = 12
 
     let chevron = NSButton()
     private let label = NSTextField(labelWithString: "")
-    private lazy var indent = chevron.leadingAnchor.constraint(equalTo: leadingAnchor)
+    private let style: OutlineList.Style
+    private var indent: NSLayoutConstraint!
+    private var isCollapsed = false
+    private var isHovered = false
 
-    init() {
+    init(style: OutlineList.Style) {
+        self.style = style
         super.init(frame: .zero)
         chevron.isBordered = false
         chevron.imagePosition = .imageOnly
         chevron.contentTintColor = .secondaryLabelColor
         chevron.symbolConfiguration = NSImage.SymbolConfiguration(textStyle: .caption2)
-            .applying(.init(pointSize: 10, weight: .bold))
+            .applying(.init(pointSize: style == .sidebar ? 10 : 9, weight: .bold))
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         textField = label
@@ -208,12 +260,24 @@ private final class SectionCell: NSTableCellView {
             addSubview(view)
             view.centerYAnchor.constraint(equalTo: centerYAnchor).isActive = true
         }
-        NSLayoutConstraint.activate([
-            indent,
-            chevron.widthAnchor.constraint(equalToConstant: Self.indentation),
-            label.leadingAnchor.constraint(equalTo: chevron.trailingAnchor, constant: 4),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor),
-        ])
+        chevron.widthAnchor.constraint(equalToConstant: Self.indentation).isActive = true
+        // The sidebar's chevrons stand before the titles. The panel's come after, out of the way.
+        switch style {
+        case .sidebar:
+            indent = chevron.leadingAnchor.constraint(equalTo: leadingAnchor)
+            NSLayoutConstraint.activate([
+                indent,
+                label.leadingAnchor.constraint(equalTo: chevron.trailingAnchor, constant: 4),
+                label.trailingAnchor.constraint(equalTo: trailingAnchor),
+            ])
+        case .panel:
+            indent = label.leadingAnchor.constraint(equalTo: leadingAnchor)
+            NSLayoutConstraint.activate([
+                indent,
+                label.trailingAnchor.constraint(lessThanOrEqualTo: chevron.leadingAnchor, constant: -2),
+                chevron.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            ])
+        }
     }
 
     @available(*, unavailable)
@@ -221,8 +285,8 @@ private final class SectionCell: NSTableCellView {
         fatalError("init(coder:) is not supported")
     }
 
-    func show(_ section: OutlineRows.Row, isCollapsed: Bool, isCurrent: Bool) {
-        indent.constant = CGFloat(section.depth) * Self.indentation
+    func show(_ section: OutlineRows.Row, level: Int, isCollapsed: Bool, isCurrent: Bool) {
+        self.isCollapsed = isCollapsed
         chevron.isHidden = !section.hasSubsections
         chevron.tag = section.id
         chevron.image = NSImage(
@@ -230,7 +294,26 @@ private final class SectionCell: NSTableCellView {
             accessibilityDescription: "Subsections of \(section.item.title)"
         )
         label.stringValue = section.item.title
-        label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: isCurrent ? .semibold : .regular)
         toolTip = section.item.title
+        switch style {
+        case .sidebar:
+            indent.constant = CGFloat(section.depth) * Self.indentation
+            label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: isCurrent ? .semibold : .regular)
+        case .panel:
+            indent.constant = 12 + CGFloat(level) * Self.panelIndentation
+            label.font = .systemFont(ofSize: 12, weight: isCurrent || level == 0 ? .semibold : .regular)
+            label.textColor = isCurrent ? .linkColor : level < 2 ? .labelColor : .secondaryLabelColor
+            showChevron()
+        }
+    }
+
+    func show(isHovered: Bool) {
+        self.isHovered = isHovered
+        showChevron()
+    }
+
+    /// Faded rather than hidden, so that it can still be pressed by accessibility.
+    private func showChevron() {
+        chevron.alphaValue = style == .sidebar || isCollapsed || isHovered ? 1 : 0
     }
 }

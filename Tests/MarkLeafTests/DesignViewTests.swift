@@ -12,7 +12,7 @@ struct DesignViewTests {
         let second = try desk.file("second.md", "# Other\n\n## Usage\n\n### Flags\n")
         await desk.session.open(first)
         let controller = desk.session.documentController
-        let list = OutlineSidebar(session: desk.session).makeCoordinator()
+        let list = OutlineSidebar(session: desk.session, folds: OutlineFolds(), style: .sidebar).makeCoordinator()
         let table = try #require(list.scrollView.documentView as? NSTableView)
         func cells() -> [NSTableCellView] {
             (1..<table.numberOfRows).compactMap {
@@ -42,7 +42,7 @@ struct DesignViewTests {
     }
 
     @Test func theCurrentSectionStaysMarkedWhenTheSelectionIsCleared() throws {
-        let list = OutlineList(undoTarget: NSObject()) { _ in }
+        let list = OutlineList(style: .sidebar, folds: OutlineFolds(), undoTarget: NSObject()) { _ in }
         let table = try #require(list.scrollView.documentView as? NSTableView)
         list.show([.init(id: 0, level: 1, title: "Guide", location: 0), .init(id: 1, level: 2, title: "Usage", location: 9)])
         list.mark(1)
@@ -67,7 +67,7 @@ struct DesignViewTests {
         settings.design = .editorial
         var sheet = CGRect.zero
         let host = NSHostingView(
-            rootView: TypeSheet(settings: settings, colors: PageColors(settings.style.palette)) {}
+            rootView: TypeSheet(settings: settings, colors: PageColors(settings.style.palette), kind: .markdown) {}
                 .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .named("space")) }) { sheet = $0 }
                 .frame(width: 480, height: height, alignment: .bottom)
                 .coordinateSpace(.named("space"))

@@ -5,7 +5,8 @@ extension DesignDefinition {
         DesignDefinition(
             defaults: DocumentStyle(
                 design: .editorial, bodyFont: .family("Iowan Old Style"), headingFont: nil, codeFont: .system(.mono),
-                textSize: 19, lineSpacing: 1.5, lineWidth: 66
+                textSize: 19, lineSpacing: 1.5, lineWidth: 66,
+                plainTextFont: .system(.mono), plainTextSize: 14
             ),
             palette: DocumentStyle.Palette(
                 page: EditorialColors.page.color,

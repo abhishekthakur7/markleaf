@@ -1,9 +1,10 @@
 import AppKit
 import MarkdownCore
 
-/// One scrollable markdown text view that can show the same text in any `EditorMode`.
+/// One scrollable text view that can show a markdown document in any of the markdown `EditorMode`s,
+/// or another text as it is written.
 ///
-/// The text storage always holds the raw markdown. What is drawn for each line is produced on demand
+/// The text storage always holds the raw text. What is drawn for each line is produced on demand
 /// by `LineStyler`, and TextKit 2 only asks for lines near the viewport, so the cost of styling
 /// follows what is on screen rather than the size of the document.
 @MainActor
@@ -14,6 +15,8 @@ final class MarkdownPane: NSObject {
     /// Shared by the panes of a document, though only an editable one adds to it.
     let history: UndoManager
     private var mode: EditorMode
+    /// The styler's may be an older one, which for the kind of document shown looks the same.
+    private var style: DocumentStyle
 
     var onEdit: ((TextEdit) -> Void)?
     var onScroll: (() -> Void)?
@@ -33,6 +36,7 @@ final class MarkdownPane: NSObject {
 
     init(mode: EditorMode, style: DocumentStyle, history: UndoManager, youTube: YouTubeAccess) {
         self.mode = mode
+        self.style = style
         self.history = history
         self.youTube = youTube
         let textView = MarkdownTextView(usingTextLayoutManager: true)
@@ -59,6 +63,7 @@ final class MarkdownPane: NSObject {
 
     var text: String { textView.string }
     var document: ParsedDocument { parse.document }
+    var kind: DocumentKind { mode.kind }
 
     // MARK: View
 
@@ -78,7 +83,7 @@ final class MarkdownPane: NSObject {
         set { scrollView.topFadeHeight = newValue }
     }
 
-    /// How far the column of rendered text would be from the sides of the view, if it were `width` wide.
+    /// How far the column of text would be from the sides of the view, if it were `width` wide.
     func leadingMargin(forWidth width: CGFloat, measures: PageMeasures) -> CGFloat {
         let scrollBar = scrollView.frame.width - viewport.openRect.width
         return PageLayout(width: width - scrollBar, measures: measures, isSource: false).inset.width
@@ -105,9 +110,16 @@ final class MarkdownPane: NSObject {
     // MARK: Content
 
     /// Replaces the document with another one, whose relative paths resolve against `baseURL`.
-    func setContent(text: String, document: ParsedDocument, baseURL: URL?) {
+    func setContent(text: String, document: ParsedDocument, mode newMode: EditorMode, baseURL: URL?) {
         embeds.reset(to: EmbedContext(baseURL: baseURL))
+        mode = newMode
+        if styler.style != style {
+            styler.style = style
+        }
+        applyModeSettings()
         replaceText(with: text, parsedAs: document)
+        // What is typed into an empty line is set as the kind of document has it.
+        applyTheme()
     }
 
     /// Replaces the document with the one `other` shows, taking over its embeds.
@@ -172,10 +184,10 @@ final class MarkdownPane: NSObject {
         viewport.keepPlace {
             if let newDocument {
                 show(newDocument, of: text as NSString)
-            } else if newMode != .source, parse.isOutdated {
+            } else if newMode.isRendered, parse.isOutdated {
                 show(MarkdownParser.parse(text), of: text as NSString)
             }
-            let switchesRendering = (mode == .source) != (newMode == .source)
+            let switchesRendering = mode.isRendered != newMode.isRendered
             mode = newMode
             applyModeSettings()
             if switchesRendering {
@@ -187,10 +199,11 @@ final class MarkdownPane: NSObject {
     }
 
     /// Shows the same text in another style, keeping what is at the top of the view there.
-    func setStyle(_ style: DocumentStyle) {
-        guard style != styler.style else { return }
+    func setStyle(_ newStyle: DocumentStyle) {
+        style = newStyle
+        guard !newStyle.looks(like: styler.style, for: mode.kind) else { return }
         viewport.restyle {
-            styler.style = style
+            styler.style = newStyle
             applyTheme()
             styler.outset = updateInsets()
             invalidateDisplay()
@@ -260,7 +273,7 @@ final class MarkdownPane: NSObject {
         textView.willShowMatch = { [weak self] in self?.finderWillShow($0) }
 
         embeds.visibleRange = { [weak self] in
-            guard let self, mode != .source else { return nil }
+            guard let self, mode.isRendered else { return nil }
             return viewport.linesInView(margin: 0)
         }
         viewport.estimateLines = { [weak self] in self?.estimateLines(in: $0) ?? [] }
@@ -308,11 +321,11 @@ final class MarkdownPane: NSObject {
         scrollView.backgroundColor = theme.page
         textView.insertionPointColor = theme.caret
         textView.selectedTextAttributes = [.backgroundColor: theme.selection]
-        textView.typingAttributes = theme.body.attributes
+        textView.typingAttributes = mode.kind == .plainText ? theme.plainAttributes : theme.body.attributes
     }
 
     private func applyModeSettings() {
-        let isEditable = mode != .read
+        let isEditable = mode.isEditable
         // A find bar goes on offering Replace once the text can no longer be edited, until it is reopened.
         let reopensFindBar = !isEditable && textView.isEditable && scrollView.isFindBarVisible
         if reopensFindBar { performFind(.hideFindInterface) }
@@ -332,7 +345,8 @@ final class MarkdownPane: NSObject {
 
     /// Returns how far the column of text is from the sides of the page.
     private func updateInsets() -> CGFloat {
-        let page = PageLayout(width: viewport.openRect.width, measures: styler.theme.measures, isSource: mode == .source)
+        let measures = styler.theme.measures(of: mode.kind)
+        let page = PageLayout(width: viewport.openRect.width, measures: measures, isSource: mode == .source)
         if textView.textContainerInset != page.inset {
             textView.textContainerInset = page.inset
         }
@@ -377,7 +391,7 @@ final class MarkdownPane: NSObject {
     }
 
     private func finderWillShow(_ match: NSRange) {
-        guard mode != .source else { return }
+        guard mode.isRendered else { return }
         revealMatch(isOutOfSight(match) ? match : nil)
     }
 

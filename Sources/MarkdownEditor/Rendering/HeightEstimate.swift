@@ -8,6 +8,7 @@ struct HeightEstimate {
     private let theme: Theme
     private let embeds: EmbedStore
     private let source: TextHeightEstimate
+    private let plain: TextHeightEstimate
     private let body: TextHeightEstimate
     private let quote: TextHeightEstimate
     private let code: TextHeightEstimate
@@ -17,6 +18,7 @@ struct HeightEstimate {
         self.theme = theme
         self.embeds = embeds
         source = TextHeightEstimate(theme.source)
+        plain = TextHeightEstimate(theme.measures(of: .plainText).body)
         body = TextHeightEstimate(theme.body)
         quote = TextHeightEstimate(theme.text(of: .paragraph, isQuoted: true))
         code = TextHeightEstimate(theme.code)
@@ -30,11 +32,17 @@ struct HeightEstimate {
         width: CGFloat, outset: CGFloat
     ) -> [LineHeights.Line] {
         var place = LinePlace(range: NSRange(location: range.location, length: 0), of: text, parsedAs: document)
+        let unrendered: TextHeightEstimate? = switch mode {
+        case .read, .live: nil
+        case .source: source
+        case .plain: plain
+        }
         return text.lines(in: range).map { line in
             // The last line fragment includes the empty line after a line end that ends the text.
             guard line.length > 0 else { return LineHeights.Line(length: 0, height: 0) }
-            if mode == .source {
-                return LineHeights.Line(length: line.length, height: source.height(of: text.columns(of: line), in: width))
+            if let unrendered {
+                let height = unrendered.height(of: text.columns(of: line), in: width)
+                return LineHeights.Line(length: line.length, height: height)
             }
             place = place.moved(to: line)
             return LineHeights.Line(length: line.length, height: height(ofRenderedLineAt: place, width: width, outset: outset))

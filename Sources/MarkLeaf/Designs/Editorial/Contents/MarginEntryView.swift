@@ -15,11 +15,9 @@ final class MarginEntryView: NSView {
 
     /// What a label leaves free on each side of its text.
     private static let labelPadding: CGFloat = 2
-    private static let edge: CGFloat = 20
-    private static let trailing: CGFloat = 4
     private static let padding: CGFloat = 5
 
-    private var textStart: CGFloat { Self.edge + (isSubsection ? 26 : 14) }
+    private var textStart: CGFloat { MarginMetrics.leading + (isSubsection ? 26 : 14) }
 
     override var isFlipped: Bool { true }
 
@@ -107,11 +105,11 @@ final class MarginEntryView: NSView {
     }
 
     private var ruleFrame: NSRect {
-        NSRect(x: Self.edge + (isSubsection ? 12 : 0), y: 13, width: isCurrent ? 8 : 0, height: 1)
+        NSRect(x: MarginMetrics.leading + (isSubsection ? 12 : 0), y: 13, width: isCurrent ? 8 : 0, height: 1)
     }
 
     private func labelWidth(in width: CGFloat) -> CGFloat {
-        max(width - textStart - Self.trailing + 2 * Self.labelPadding, 0)
+        max(width - textStart - MarginMetrics.trailing + 2 * Self.labelPadding, 0)
     }
 
     private func colorText() {

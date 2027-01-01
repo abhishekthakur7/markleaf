@@ -2,14 +2,13 @@ import AppKit
 import MarkdownEditor
 import SwiftUI
 
-/// The margin's sections as a list, as tall as they are up to `maxHeight`, that keeps the current one in
-/// view. It is a table because a lazy stack searches and rebuilds its rows at every change of section.
+/// The margin's sections as a list, as tall as they are up to the height it is offered, that keeps the
+/// current one in view. It is a table because a lazy stack searches and rebuilds its rows at every change of section.
 struct MarginList: NSViewRepresentable {
     let sections: MarginSections
     let entries: [MarginSections.Entry]
     let font: FontFace
     let colors: PageColors
-    let maxHeight: CGFloat
     let undoTarget: AnyObject
     let open: (DocumentOutline.Item) -> Void
 
@@ -19,7 +18,7 @@ struct MarginList: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let list = context.coordinator
-        follow({ [sections] in sections.current }, for: list) { $0.mark($1) }
+        follow({ [weak sections] in sections?.current }, for: list) { $0.mark($1) }
         return list.scrollView
     }
 
@@ -31,12 +30,13 @@ struct MarginList: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        return CGSize(width: width, height: context.coordinator.height(atWidth: width, upTo: max(maxHeight, 0)))
+        let limit = max(proposal.height ?? .infinity, 0)
+        return CGSize(width: width, height: context.coordinator.height(atWidth: width, upTo: limit))
     }
 
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        let scrollView = NSScrollView()
+        let scrollView: NSScrollView
         var open: (DocumentOutline.Item) -> Void = { _ in }
         let tableView = SectionTableView()
         private let column = NSTableColumn()
@@ -51,23 +51,16 @@ struct MarginList: NSViewRepresentable {
         private static var inset: CGFloat { 4 }
 
         /// Rows are measured in the face they are drawn in.
-        private var rowFont: NSFont? { font?.font(ofSize: 13.5) }
+        private var rowFont: NSFont? { font?.font(ofSize: MarginMetrics.textSize) }
 
         override init() {
+            scrollView = FadingScrollView(tableView)
             super.init()
             tableView.addTableColumn(column)
-            tableView.headerView = nil
-            tableView.style = .plain
-            tableView.intercellSpacing = .zero
-            tableView.backgroundColor = .clear
-            tableView.selectionHighlightStyle = .none
             tableView.dataSource = self
             tableView.delegate = self
             tableView.target = self
             tableView.action = #selector(clicked)
-            scrollView.documentView = tableView
-            scrollView.drawsBackground = false
-            scrollView.automaticallyAdjustsContentInsets = false
             scrollView.contentInsets = NSEdgeInsets(top: Self.inset, left: 0, bottom: Self.inset, right: 0)
         }
 

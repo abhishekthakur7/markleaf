@@ -47,6 +47,10 @@ final class LineStyler {
     func paragraph(
         for range: NSRange, of text: NSString, parsedAs document: ParsedDocument, mode: EditorMode, reveal: SyntaxReveal
     ) -> StyledParagraph {
+        if case .plain = mode {
+            let line = NSAttributedString(string: text.substring(with: range), attributes: theme.plainAttributes)
+            return StyledParagraph(attributedString: line, decoration: Decoration())
+        }
         let place = LinePlace(range: range, of: text, parsedAs: mode == .source ? ParsedDocument() : document)
         let block = place.block
         let showsSyntax = mode != .source && block.map(reveal.includes) ?? false

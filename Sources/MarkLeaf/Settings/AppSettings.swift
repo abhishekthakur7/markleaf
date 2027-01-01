@@ -31,6 +31,21 @@ final class AppSettings {
         didSet { save(showsSidebar, as: Self.sidebarKey) }
     }
 
+    var showsFilesSection: Bool {
+        didSet { save(showsFilesSection, as: Self.filesSectionKey) }
+    }
+
+    var showsOutlineSection: Bool {
+        didSet { save(showsOutlineSection, as: Self.outlineSectionKey) }
+    }
+
+    static let defaultSidebarSplit = 0.55
+
+    /// The share of the sidebar's height that the files section has.
+    var sidebarSplit: Double {
+        didSet { save(sidebarSplit, as: Self.sidebarSplitKey) }
+    }
+
     /// The style of the chosen design. Each design keeps its own.
     var style: DocumentStyle {
         get { styles[design] ?? DocumentStyle(design: design) }
@@ -52,6 +67,9 @@ final class AppSettings {
         appearance = store?.string(forKey: Self.appearanceKey).flatMap(Appearance.init) ?? .auto
         icon = store?.string(forKey: Self.iconKey).flatMap(Icon.init) ?? .matching
         showsSidebar = store?.object(forKey: Self.sidebarKey) as? Bool ?? true
+        showsFilesSection = store?.object(forKey: Self.filesSectionKey) as? Bool ?? true
+        showsOutlineSection = store?.object(forKey: Self.outlineSectionKey) as? Bool ?? true
+        sidebarSplit = store?.object(forKey: Self.sidebarSplitKey) as? Double ?? Self.defaultSidebarSplit
         styles = [:]
         for design in DocumentStyle.Design.allCases {
             guard let data = store?.data(forKey: Self.styleKey(design)),
@@ -62,22 +80,32 @@ final class AppSettings {
         }
     }
 
-    var usesDefaultStyle: Bool { style == DocumentStyle(design: design) }
-
-    func restoreDefaultStyle() {
-        style = DocumentStyle(design: design)
+    /// Whether what `style` says of `kind` is as its design has it.
+    func usesDefaultStyle(of kind: DocumentKind) -> Bool {
+        style == style.taking(kind, from: DocumentStyle(design: design))
     }
 
-    var canEnlargeText: Bool { style.textSize < DocumentStyle.textSizes.upperBound }
-    var canShrinkText: Bool { style.textSize > DocumentStyle.textSizes.lowerBound }
-
-    func changeTextSize(by points: Double) {
-        let sizes = DocumentStyle.textSizes
-        style.textSize = min(max(style.textSize + points, sizes.lowerBound), sizes.upperBound)
+    /// Leaves what `style` says of the other kind alone.
+    func restoreDefaultStyle(of kind: DocumentKind) {
+        style = style.taking(kind, from: DocumentStyle(design: design))
     }
 
-    func restoreTextSize() {
-        style.textSize = DocumentStyle(design: design).textSize
+    /// Markdown and plain text each have a size of their own.
+    func canChangeTextSize(by points: Double, of kind: DocumentKind) -> Bool {
+        let measure = TypeMeasure.textSize(for: kind)
+        let size = style[keyPath: measure.keyPath]
+        return points > 0 ? size < measure.range.upperBound : size > measure.range.lowerBound
+    }
+
+    func changeTextSize(by points: Double, of kind: DocumentKind) {
+        let measure = TypeMeasure.textSize(for: kind)
+        let sizes = measure.range
+        style[keyPath: measure.keyPath] = min(max(style[keyPath: measure.keyPath] + points, sizes.lowerBound), sizes.upperBound)
+    }
+
+    func restoreTextSize(of kind: DocumentKind) {
+        let keyPath = TypeMeasure.textSize(for: kind).keyPath
+        style[keyPath: keyPath] = DocumentStyle(design: design)[keyPath: keyPath]
     }
 
     private func save(_ value: Any?, as key: String) {
@@ -89,6 +117,9 @@ final class AppSettings {
     private static let appearanceKey = "appearance"
     private static let iconKey = "icon"
     private static let sidebarKey = "showsSidebar"
+    private static let filesSectionKey = "showsFilesSection"
+    private static let outlineSectionKey = "showsOutlineSection"
+    private static let sidebarSplitKey = "sidebarSplit"
 
     private static func styleKey(_ design: DocumentStyle.Design) -> String {
         "style.\(design.rawValue)"

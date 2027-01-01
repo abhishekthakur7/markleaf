@@ -9,6 +9,11 @@ import SwiftUI
 struct WindowCloseGuard: NSViewRepresentable {
     let shouldClose: () -> Bool
 
+    /// Whether `window` is one a guard is in, which is to say the document window.
+    static func isGuarding(_ window: NSWindow?) -> Bool {
+        window?.standardWindowButton(.closeButton)?.target is GuardView
+    }
+
     func makeNSView(context: Context) -> GuardView {
         GuardView()
     }

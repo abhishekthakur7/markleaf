@@ -1,10 +1,11 @@
 import AppKit
 import MarkdownCore
 
-/// Shows one markdown document for reading or editing.
+/// Shows one document, markdown or plain text, for reading or editing.
 ///
-/// Reading is the default. Editing is live (rendered in place) for a document that has up to
+/// Reading is the default. Editing markdown is live (rendered in place) for a document that has up to
 /// `liveEditLineLimit` lines when editing starts, and plain source beside a rendered preview above that.
+/// Plain text is shown as it is written and edited in place.
 @MainActor
 public final class DocumentViewController: NSViewController {
     public enum Presentation: Sendable {
@@ -94,21 +95,23 @@ public final class DocumentViewController: NSViewController {
         }
     }
 
-    /// Replaces the document. `baseURL` is the folder that relative image and video paths resolve against.
-    public func load(text: String, baseURL: URL?) async {
+    /// Replaces the document and presents it for reading. `baseURL` is the folder that relative image and video paths resolve against.
+    public func load(text: String, kind: DocumentKind = .markdown, baseURL: URL?) async {
         // What is on screen is given up, though it stays there while the new text is read.
         history.removeAllActions()
         loadViewIfNeeded()
         await transitions.run {
             await present(.reading)
-            let document = await Self.parse(text)
+            let document = kind == .markdown ? await Self.parse(text) : ParsedDocument()
             let headings = Task.detached(priority: .userInitiated) {
                 HeadingReader(text: text as NSString).items(among: document.blocks)
             }
             outline.replace(with: [])
             // The source can be typed in until reading is presented.
             history.removeAllActions()
-            primary.setContent(text: text, document: document, baseURL: baseURL)
+            let mode: EditorMode = kind == .markdown ? .read : .plain(isEditable: false)
+            primary.setContent(text: text, document: document, mode: mode, baseURL: baseURL)
+            measureLeadingPage()
             outline.replace(with: await headings.value)
             updateCurrentSection()
         }
@@ -140,6 +143,11 @@ public final class DocumentViewController: NSViewController {
         return primary.leadingMargin(forWidth: width, measures: measures)
     }
 
+    /// Gives the document's text the keyboard, if it is in a window.
+    public func takeKeyboard() {
+        primary.takeKeyboard()
+    }
+
     /// Requests made while an earlier one, or a `load`, is still under way take effect after it.
     public func setPresentation(_ newPresentation: Presentation) async {
         await transitions.run { await present(newPresentation) }
@@ -152,6 +160,8 @@ public final class DocumentViewController: NSViewController {
         // Set if the preview is shown or hidden. That changes the width, which reflows the text.
         var place: TextViewport.ScrollAnchor?
         switch newPresentation {
+        case _ where primary.kind == .plainText:
+            primary.setMode(.plain(isEditable: newPresentation == .editing))
         case .editing where MarkdownParser.lineCount(of: primary.text) <= liveEditLineLimit:
             primary.setMode(.live)
         case .editing:
@@ -188,7 +198,7 @@ public final class DocumentViewController: NSViewController {
     }
 
     private func measureLeadingPage() {
-        leadingPage.measures = synchronizer == nil ? PageMeasures(for: style) : nil
+        leadingPage.measures = synchronizer == nil ? PageMeasures(for: style, kind: primary.kind) : nil
     }
 
     private func fadeTops() {

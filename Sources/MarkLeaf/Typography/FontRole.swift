@@ -27,7 +27,7 @@ enum FontRole: String, CaseIterable, Identifiable {
              [.family("Iowan Old Style"), .system(.serif), .family("Palatino"), .family("Baskerville"), .family("Hoefler Text")],
              [.family("Optima"), .family("Gill Sans"), .family("Avenir Next"), .family("Futura"), .system(.sans)]]
         case (_, .code):
-            [[.system(.mono), .family("Menlo"), .family("Monaco"), .family("Courier New")]]
+            [FontFace.monospaced]
         }
         return groups.map { $0.filter { $0?.isInstalled ?? true } }.filter { !$0.isEmpty }
     }

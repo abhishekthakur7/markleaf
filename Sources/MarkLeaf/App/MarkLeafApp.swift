@@ -24,10 +24,10 @@ struct MarkLeafApp: App {
         Window("MarkLeaf", id: Self.mainWindowID) {
             DocumentWindowView(model: model)
         }
-        .defaultSize(width: 1000, height: 760)
+        .defaultSize(width: 1240, height: 800)
         .commands {
             ViewCommands(model: model)
-            FindCommands(session: model.session)
+            FindCommands(workspace: model.workspace)
             FileCommands(model: model)
         }
         Settings {

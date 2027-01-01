@@ -18,24 +18,30 @@ struct DocumentFile: Equatable, Sendable {
 
     var name: String { url.lastPathComponent }
 
+    /// What is not text, a directory such as a file package included, throws
+    /// `fileReadInapplicableStringEncoding`.
     static func read(_ url: URL) throws -> (file: Self, text: String) {
-        let data = try Data(contentsOf: url)
+        let notText = CocoaError(.fileReadInapplicableStringEncoding, userInfo: [
+            NSURLErrorKey: url,
+            NSStringEncodingErrorKey: String.Encoding.utf8.rawValue,
+        ])
+        if let status = status(of: url), status.st_mode & S_IFMT == S_IFDIR { throw notText }
+        // Mapped, so that a large file which is not text is not all loaded to find that out.
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let byteOrderMark = data.starts(with: "\u{FEFF}".utf8) ? "\u{FEFF}" : ""
-        guard let text = String(validating: data.dropFirst(byteOrderMark.utf8.count), as: UTF8.self) else {
-            throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [
-                NSURLErrorKey: url,
-                NSStringEncodingErrorKey: String.Encoding.utf8.rawValue,
-            ])
-        }
+        guard let text = String(validating: data.dropFirst(byteOrderMark.utf8.count), as: UTF8.self) else { throw notText }
         return (Self(url: url, byteOrderMark: byteOrderMark, digest: SHA256.hash(data: data)), text)
     }
 
     /// Whether this is the file `earlier` is of, by whatever path, and holds what `earlier` last did.
     func isUnchanged(since earlier: Self) -> Bool {
-        guard digest == earlier.digest, let now = Self.status(of: url), let then = Self.status(of: earlier.url) else {
-            return false
-        }
-        return (now.st_dev, now.st_ino) == (then.st_dev, then.st_ino)
+        digest == earlier.digest && Self.isSameFile(url, earlier.url)
+    }
+
+    /// Whether two paths lead to one file. Where one of them leads nowhere, they are compared as written.
+    static func isSameFile(_ first: URL, _ second: URL) -> Bool {
+        guard let one = status(of: first), let other = status(of: second) else { return first.path == second.path }
+        return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
     }
 
     /// None where the save is refused whatever the reader agreed to.

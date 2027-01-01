@@ -20,8 +20,8 @@ final class MarginSections {
     @ObservationIgnored private var currentItemID: DocumentOutline.Item.ID?
 
     init(_ outline: DocumentOutline) {
-        follow({ outline.items }, for: self) { $0.show($1) }
-        follow({ outline.currentItemID }, for: self) { $0.mark($1) }
+        follow({ [weak outline] in outline?.items ?? [] }, for: self) { $0.show($1) }
+        follow({ [weak outline] in outline?.currentItemID }, for: self) { $0.mark($1) }
     }
 
     var currentEntry: Entry? {

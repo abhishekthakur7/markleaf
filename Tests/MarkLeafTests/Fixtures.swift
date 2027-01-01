@@ -80,17 +80,64 @@ func fromTheRunLoop(_ action: @escaping @MainActor () -> Void) async {
     }
 }
 
-/// A session with a folder of files to open, whose questions are answered by the test.
+/// A window that is never shown, clicked and typed in as a reader would.
+final class ClickWindow: NSWindow {
+    private var release: NSEvent?
+
+    convenience init(holding content: NSView) {
+        self.init(contentRect: content.frame, styleMask: .borderless, backing: .buffered, defer: false)
+        contentView = content
+    }
+
+    /// A list following the mouse waits here for its release. Posting that event to the app instead
+    /// would stop the run loop the tests are on.
+    override func nextEvent(
+        matching mask: NSEvent.EventTypeMask, until expiration: Date?, inMode mode: RunLoop.Mode, dequeue: Bool
+    ) -> NSEvent? {
+        defer { if dequeue { release = nil } }
+        return release ?? super.nextEvent(matching: mask, until: expiration, inMode: mode, dequeue: dequeue)
+    }
+
+    /// A double click is a click of each count, one after the other.
+    func click(row: Int, of table: NSTableView, count: Int = 1) throws {
+        let place = table.rect(ofRow: row)
+        let point = table.convert(NSPoint(x: place.midX, y: place.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1
+            ))
+        }
+        release = try event(.leftMouseUp)
+        table.mouseDown(with: try event(.leftMouseDown))
+    }
+
+    func press(_ key: NSEvent.SpecialKey, in view: NSView) throws {
+        let characters = String(Character(key.unicodeScalar))
+        view.keyDown(with: try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: windowNumber, context: nil, characters: characters,
+            charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0
+        )))
+    }
+}
+
+/// A session, or a window's workspace, with a folder of files to open and questions answered by the test.
 @MainActor
 final class Desk {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Unsaved-\(UUID().uuidString)")
     let answers = Answers()
     let disk = Disk()
     let session: DocumentSession
+    private let patience: Duration
+    private(set) lazy var workspace = Workspace(prompts: answers, patience: patience) { [disk] in
+        try await disk.read($0)
+    }
 
     init(patience: Duration = .milliseconds(500)) throws {
         _ = NSApplication.shared
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        self.patience = patience
         session = DocumentSession(prompts: answers, patience: patience) { [disk] in
             try await disk.read($0)
         }
@@ -114,12 +161,18 @@ final class Desk {
     /// Opens the file and types at its start.
     func edit(_ url: URL) async {
         await session.open(url)
-        await session.setEditing(true)
-        type("EDIT ")
+        await edit(session)
     }
 
-    func type(_ text: String) {
-        session.documentController.primary.textView.insertText(text, replacementRange: NSRange(location: 0, length: 0))
+    /// Types at the start of the document.
+    func edit(_ tab: DocumentSession) async {
+        await tab.setEditing(true)
+        type("EDIT ", in: tab)
+    }
+
+    func type(_ text: String, in tab: DocumentSession? = nil) {
+        let textView = (tab ?? session).documentController.primary.textView
+        textView.insertText(text, replacementRange: NSRange(location: 0, length: 0))
     }
 
     /// Asks for the file from inside a question, and runs the run loop as the alert would meanwhile.

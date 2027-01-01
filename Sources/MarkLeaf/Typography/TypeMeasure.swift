@@ -14,6 +14,10 @@ struct TypeMeasure: Sendable {
         name: "Text size", keyPath: \.textSize, range: DocumentStyle.textSizes, step: 1,
         format: .number, unit: "pt"
     )
+    static let plainTextSize = TypeMeasure(
+        name: "Text size", keyPath: \.plainTextSize, range: DocumentStyle.plainTextSizes, step: 1,
+        format: .number, unit: "pt"
+    )
     static let lineSpacing = TypeMeasure(
         name: "Line spacing", keyPath: \.lineSpacing, range: DocumentStyle.lineSpacings, step: 0.05,
         format: .number.precision(.fractionLength(2))
@@ -22,6 +26,13 @@ struct TypeMeasure: Sendable {
         name: "Line width", keyPath: \.lineWidth, range: DocumentStyle.lineWidths, step: 1,
         format: .number.precision(.fractionLength(0)), unit: "characters"
     )
+
+    static func textSize(for kind: DocumentKind) -> TypeMeasure {
+        switch kind {
+        case .markdown: textSize
+        case .plainText: plainTextSize
+        }
+    }
 
     func binding(in style: Binding<DocumentStyle>) -> Binding<Double> {
         style[dynamicMember: keyPath].rounded(to: step)

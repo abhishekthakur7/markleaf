@@ -1,5 +1,6 @@
 import AppKit
 @testable import MarkdownEditor
+import Testing
 
 /// What tests look at and do to a document in a window, which stays open for as long as this is held.
 /// A view is only on screen while its window exists.
@@ -32,16 +33,27 @@ final class DocumentProbe {
     /// The lines of source that are drawn as headings.
     var strongSourceLines: [String] {
         let strong = Theme(controller.style).source.strongFont
-        guard let layoutManager = primary.textView.textLayoutManager else { return [] }
-        var result: [String] = []
-        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: [.ensuresLayout]) { fragment in
-            if let line = (fragment.textElement as? NSTextParagraph)?.attributedString, line.length > 0,
-               line.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == strong {
-                result.append(line.string.trimmingCharacters(in: .newlines))
-            }
-            return true
+        return builtLines.filter { $0.length > 0 && $0.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == strong }
+            .map { $0.string.trimmingCharacters(in: .newlines) }
+    }
+
+    /// The lines as they were built to be laid out.
+    var builtLines: [NSAttributedString] { builtLines(in: primary) }
+
+    /// Everything about how the document looks that a snapshot of the view can tell.
+    func picture() async throws -> Data {
+        // Embeds are put in place a turn after they are first drawn.
+        for _ in 0..<3 {
+            renderNow()
+            try await Task.sleep(for: .milliseconds(20))
         }
-        return result
+        // A window that is not on screen does not reliably draw a line that is only partly in view.
+        let view = controller.view
+        var area = view.bounds
+        area.size.height -= 40
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: area))
+        view.cacheDisplay(in: area, to: bitmap)
+        return try #require(bitmap.tiffRepresentation)
     }
 
     /// What the preview beside the source displays, if there is one.
@@ -219,18 +231,27 @@ final class DocumentProbe {
         return primary.textView.textLayoutManager?.textLayoutFragment(for: location)
     }
 
+    private func builtLines(in pane: MarkdownPane) -> [NSAttributedString] {
+        guard let layoutManager = pane.textView.textLayoutManager else { return [] }
+        var lines: [NSAttributedString] = []
+        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: [.ensuresLayout]) {
+            if let line = ($0.textElement as? NSTextParagraph)?.attributedString {
+                lines.append(line)
+            }
+            return true
+        }
+        return lines
+    }
+
     private func displayedText(in pane: MarkdownPane) -> String {
-        guard let layoutManager = pane.textView.textLayoutManager else { return "" }
         var result = ""
-        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: [.ensuresLayout]) { fragment in
-            guard let line = (fragment.textElement as? NSTextParagraph)?.attributedString else { return true }
+        for line in builtLines(in: pane) {
             line.enumerateAttributes(in: NSRange(location: 0, length: line.length)) { attributes, range, _ in
                 let isVisible = (attributes[.font] as? NSFont).map { $0.pointSize >= 1 } ?? false
                 if isVisible || attributes[.attachment] != nil {
                     result += line.attributedSubstring(from: range).string
                 }
             }
-            return true
         }
         return result
     }

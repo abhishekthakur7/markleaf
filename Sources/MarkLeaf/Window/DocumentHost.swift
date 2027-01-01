@@ -2,7 +2,7 @@ import AppKit
 import MarkdownEditor
 import SwiftUI
 
-/// Places the document in a window. Each design has a window layout of its own, and the one document
+/// Places a document in a window. Each design has a window layout of its own, and the document in front
 /// moves to whichever is shown.
 struct DocumentHost: NSViewControllerRepresentable {
     let controller: DocumentViewController
@@ -11,11 +11,13 @@ struct DocumentHost: NSViewControllerRepresentable {
         HostController(document: controller)
     }
 
-    func updateNSViewController(_ host: NSViewController, context: Context) {}
+    func updateNSViewController(_ host: NSViewController, context: Context) {
+        (host as? HostController)?.show(controller)
+    }
 }
 
 private final class HostController: NSViewController {
-    private let document: DocumentViewController
+    private var document: DocumentViewController
     /// A view taken out of a window loses the keyboard, and does not get it back by being put in
     /// again. So it is noted before the move, and given back once the new place is in a window.
     private var focusToRestore: NSView?
@@ -39,6 +41,30 @@ private final class HostController: NSViewController {
             let editor = focused as? NSText
             focusToRestore = editor?.isFieldEditor == true ? editor?.delegate as? NSView : focused
         }
+        embed()
+    }
+
+    /// Puts another document in this one's place. The keyboard goes with it, unless something else in
+    /// the window has it.
+    func show(_ next: DocumentViewController) {
+        guard next !== document else { return }
+        let window = view.window
+        let responder = window?.firstResponder
+        let hadKeyboard = responder === window || (responder as? NSView)?.isDescendant(of: document.view) == true
+        if document.parent === self {
+            document.view.removeFromSuperview()
+            document.removeFromParent()
+        }
+        document = next
+        focusToRestore = nil
+        embed()
+        if hadKeyboard {
+            next.takeKeyboard()
+        }
+    }
+
+    private func embed() {
+        let content = document.view
         document.removeFromParent()
         addChild(document)
         content.frame = view.bounds

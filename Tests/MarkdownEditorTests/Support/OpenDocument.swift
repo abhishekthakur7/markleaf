@@ -1,8 +1,9 @@
 import AppKit
 @testable import MarkdownEditor
 
-/// Opens `text` in a window and shows it in `mode`. A document to be shown as source is made to
-/// count as too long to edit live, which `liveEditLineLimit` also does for one that starts out read.
+/// Opens `text` in a window and shows it in `mode`, as the kind of document that mode is for. A document
+/// to be shown as source is made to count as too long to edit live, which `liveEditLineLimit` also does
+/// for one that starts out read.
 @MainActor
 func openDocument(
     _ text: String, mode: EditorMode = .read, liveEditLineLimit: Int? = nil, style: DocumentStyle? = nil,
@@ -29,8 +30,8 @@ func openDocument(
     window.setContentSize(NSSize(width: width, height: height))
     let document = DocumentProbe(controller: controller, window: window)
     prepare(document)
-    await controller.load(text: text, baseURL: baseURL)
-    if mode != .read {
+    await controller.load(text: text, kind: mode.kind, baseURL: baseURL)
+    if mode.isEditable {
         await controller.setPresentation(.editing)
     }
     document.renderNow()

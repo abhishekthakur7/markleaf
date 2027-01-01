@@ -19,8 +19,17 @@ struct PageMeasures {
 }
 
 extension PageMeasures {
-    init(for style: DocumentStyle) {
-        self = style.design.definition.measures(style)
+    init(for style: DocumentStyle, kind: DocumentKind = .markdown) {
+        let rendered = style.design.definition.measures(style)
+        switch kind {
+        case .markdown:
+            self = rendered
+        case .plainText:
+            body = TextStyle(plainTextOf: style)
+            columnWidth = (CGFloat(DocumentStyle.plainTextColumns) * body.characterWidth).rounded(.up)
+            preferredOutset = 0
+            margin = rendered.margin
+        }
     }
 }
 
@@ -37,7 +46,7 @@ struct PageLayout {
     /// How far the column of text is from the sides of the page.
     let outset: CGFloat
 
-    /// Rendered text is kept to a readable measure and centred; source uses the full width.
+    /// Markdown source uses the full width; other text is kept to a measure and centred.
     init(width: CGFloat, measures: PageMeasures, isSource: Bool) {
         var inset = Self.sourceInset
         var usedOutset: CGFloat = 0

@@ -1,23 +1,25 @@
 import MarkdownEditor
 import SwiftUI
 
-/// Nothing but the page: its colour fills the window, the contents sit in its margin, and the
-/// toolbar stays faint until the pointer comes near.
+/// Nothing but the page: its colour fills the window, the folder's files and the document's contents
+/// sit in its margin, and the toolbar stays faint until the pointer comes near.
 struct EditorialLayout: View {
     let model: AppModel
     /// Made when the layout appears, as an initial value would be made anew at each update.
     @State private var sections: MarginSections?
     @State private var isPointerNearToolbar = false
+    @State private var isPointerAtEdge = false
     @State private var sheetHeight: CGFloat = 0
+    @State private var windowWidth: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
-    private var session: DocumentSession { model.session }
+    private var workspace: Workspace { model.workspace }
+    private var session: DocumentSession { workspace.front }
 
     /// How far the fade at the top of the document reaches below the toolbar, or the find bar.
     private static let fade: CGFloat = 22
-    private static let contentsTop: CGFloat = 70
-    /// What the contents leave free of the window's height, above and below them together.
-    private static let contentsVerticalInset: CGFloat = 110
+    /// What of the window's width the toolbar's ends take from the tabs in its middle.
+    private static let toolbarEnds: CGFloat = 300
 
     private var isToolbarForward: Bool { isPointerNearToolbar || model.showsTypeControls }
 
@@ -28,43 +30,59 @@ struct EditorialLayout: View {
         GeometryReader { window in
             DocumentPage(model: model)
                 .overlay(alignment: .topLeading) {
-                    if session.fileURL != nil, let sections, !sections.entries.isEmpty {
-                        MarginContents(
-                            sections: sections,
-                            font: style.bodyFont,
-                            colors: colors,
-                            margin: session.documentController.leadingMargin(forWidth: window.size.width),
-                            maxHeight: window.size.height - Self.contentsVerticalInset - (model.showsTypeControls ? sheetHeight : 0),
-                            undoTarget: session.documentController.undoTarget,
-                            open: session.documentController.scroll(to:)
-                        )
-                        .padding(.top, Self.contentsTop)
-                    }
+                    MarginContents(
+                        model: model,
+                        sections: sections,
+                        page: CGSize(
+                            width: window.size.width,
+                            height: window.size.height - (model.showsTypeControls ? sheetHeight : 0)
+                        ),
+                        isPointerAtEdge: isPointerAtEdge
+                    )
                 }
                 .overlay(alignment: .bottom) {
                     if model.showsTypeControls {
-                        TypeSheet(settings: model.settings, colors: colors) { model.showsTypeControls = false }
+                        TypeSheet(settings: model.settings, colors: colors, kind: session.kind) { model.showsTypeControls = false }
                             .onGeometryChange(for: CGFloat.self, of: \.size.height) { sheetHeight = $0 }
                             .transition(reducesMotion ? .opacity : .offset(y: 28).combined(with: .opacity))
                     }
                 }
                 .animation(.smooth(duration: 0.3), value: model.showsTypeControls)
         }
+        .onGeometryChange(for: CGFloat.self, of: \.size.width) { windowWidth = $0 }
         .background {
             TitlebarProximity(isForward: isToolbarForward) { isPointerNearToolbar = $0 }
                 .ignoresSafeArea()
         }
-        .onAppear {
-            sections = sections ?? MarginSections(session.documentController.outline)
-            session.documentController.topFadeHeight = Self.fade
+        .background {
+            EdgePointer { isPointerAtEdge = $0 }
+                .ignoresSafeArea()
         }
-        .onDisappear { session.documentController.topFadeHeight = 0 }
+        .onChange(of: ObjectIdentifier(session), initial: true) {
+            sections = MarginSections(session.documentController.outline)
+        }
+        .onAppear { model.workspace.topFadeHeight = Self.fade }
+        .onDisappear { model.workspace.topFadeHeight = 0 }
         .containerBackground(colors.page, for: .window)
         .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .toolbar(removing: .title)
         .toolbar {
+            if workspace.folder != nil {
+                ToolbarItem(placement: .navigation) {
+                    MarginButton(settings: model.settings, colors: colors, isForward: isToolbarForward)
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
             ToolbarItem(placement: .principal) {
-                Heading(session: session, sections: sections, style: style, colors: colors, isForward: isToolbarForward)
+                // A document that is alone has its name and section here instead.
+                if workspace.showsTabs {
+                    EditorialTabs(
+                        workspace: workspace, font: style.bodyFont, colors: colors, isForward: isToolbarForward,
+                        room: windowWidth - Self.toolbarEnds
+                    )
+                } else {
+                    Heading(session: session, sections: sections, style: style, colors: colors, isForward: isToolbarForward)
+                }
             }
             .sharedBackgroundVisibility(.hidden)
             ToolbarItem(placement: .primaryAction) {
@@ -93,8 +111,33 @@ private struct Heading: View {
                 Text(section).italic().foregroundStyle(colors.secondary)
             }
         }
-        .font(Font(style.bodyFont.font(ofSize: 13.5)))
+        .font(Font(style.bodyFont.font(ofSize: EditorialTab.textSize)))
         .lineLimit(1)
+        .animation(.easeOut(duration: TitlebarProximity.fadeDuration), value: isForward)
+    }
+}
+
+/// Puts the lists in the margin away, or brings them back. It shows only while the toolbar is forward.
+private struct MarginButton: View {
+    let settings: AppSettings
+    let colors: PageColors
+    let isForward: Bool
+
+    var body: some View {
+        Button {
+            settings.showsSidebar.toggle()
+        } label: {
+            Image(systemName: "list.bullet.indent")
+                .font(.system(size: 13))
+                .foregroundStyle(colors.secondary)
+                // Only the glyph fades: a button that is not seen at all is not there for VoiceOver.
+                .opacity(isForward ? 1 : 0)
+                .frame(width: 34, height: 28)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(HighlightingButtonStyle(shape: .capsule))
+        .accessibilityLabel(settings.showsSidebar ? "Hide Files and Contents" : "Show Files and Contents")
+        .help("Show or Hide Files and Contents (⌃⌘S)")
         .animation(.easeOut(duration: TitlebarProximity.fadeDuration), value: isForward)
     }
 }
@@ -107,7 +150,7 @@ private struct EditorialTools: View {
 
     @Environment(\.colorScheme) private var colorScheme
 
-    private var session: DocumentSession { model.session }
+    private var session: DocumentSession { model.workspace.front }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -135,7 +178,7 @@ private struct EditorialTools: View {
                 .background(colors.accent.opacity(session.isEditing ? 1 : 0), in: .capsule)
                 .contentShape(.capsule)
             }
-            .disabled(session.fileURL == nil)
+            .disabled(!session.hasText)
             .help(session.isEditing ? "Done Editing (⌘E)" : "Edit (⌘E)")
             .opacity(isForward || session.isEditing ? 1 : 0.6)
         }

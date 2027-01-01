@@ -2,7 +2,7 @@ import AppKit
 @testable import MarkdownEditor
 import Testing
 
-private func style(_ design: DocumentStyle.Design, _ change: (inout DocumentStyle) -> Void = { _ in }) -> DocumentStyle {
+func style(_ design: DocumentStyle.Design, _ change: (inout DocumentStyle) -> Void = { _ in }) -> DocumentStyle {
     var style = DocumentStyle(design: design)
     change(&style)
     return style
@@ -11,21 +11,6 @@ private func style(_ design: DocumentStyle.Design, _ change: (inout DocumentStyl
 extension DocumentStyle: CustomTestStringConvertible {
     public var testDescription: String {
         "\(design), \(bodyFont.displayName), \(headingFont?.displayName ?? "same"), \(codeFont.displayName), \(textSize), \(lineSpacing), \(lineWidth)"
-    }
-}
-
-extension DocumentProbe {
-    /// The lines as they were built to be laid out.
-    fileprivate var builtLines: [NSAttributedString] {
-        guard let layoutManager = controller.primary.textView.textLayoutManager else { return [] }
-        var lines: [NSAttributedString] = []
-        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: [.ensuresLayout]) {
-            if let line = ($0.textElement as? NSTextParagraph)?.attributedString {
-                lines.append(line)
-            }
-            return true
-        }
-        return lines
     }
 }
 
@@ -54,22 +39,6 @@ extension DocumentProbe {
 
     private static let textWithFigure = "# Title\n\n*Under the title*\n\n![A missing picture](missing.png)\n\n" + text
 
-    /// Everything about how the document looks that a snapshot of the view can tell.
-    private func picture(of document: DocumentProbe) async throws -> Data {
-        // Embeds are put in place a turn after they are first drawn.
-        for _ in 0..<3 {
-            document.renderNow()
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        // A window that is not on screen does not reliably draw a line that is only partly in view.
-        let view = document.controller.view
-        var area = view.bounds
-        area.size.height -= 40
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: area))
-        view.cacheDisplay(in: area, to: bitmap)
-        return try #require(bitmap.tiffRepresentation)
-    }
-
     @Test(arguments: zip([
         style(.editorial),
         style(.native) { $0.bodyFont = .system(.sans) },
@@ -78,14 +47,16 @@ extension DocumentProbe {
         style(.native) { $0.textSize = 24 },
         style(.native) { $0.lineSpacing = 2 },
         style(.native) { $0.lineWidth = 45 },
-    ], [EditorMode.read, .live, .source, .read, .live, .source, .read]))
+        style(.native) { $0.plainTextSize = 20 },
+        style(.editorial),
+    ], [EditorMode.read, .live, .source, .read, .live, .source, .read, .plain(isEditable: false), .plain(isEditable: true)]))
     func anOpenDocumentLooksAsIfItHadBeenOpenedInItsNewStyle(style: DocumentStyle, mode: EditorMode) async throws {
         let changed = await openDocument(Self.textWithFigure, mode: mode, appearance: .aqua, width: 1000)
         let opened = await openDocument(Self.textWithFigure, mode: mode, style: style, appearance: .aqua, width: 1000)
-        let before = try await picture(of: changed)
+        let before = try await changed.picture()
         changed.controller.style = style
-        let after = try await picture(of: changed)
-        let expected = try await picture(of: opened)
+        let after = try await changed.picture()
+        let expected = try await opened.picture()
         #expect(after != before)
         #expect(after == expected)
     }
@@ -181,10 +152,10 @@ extension DocumentProbe {
     func theDocumentFollowsTheAppearanceOfItsWindow(design: DocumentStyle.Design) async throws {
         let changed = await openDocument(Self.textWithFigure, style: style(design), appearance: .aqua, width: 1000)
         let opened = await openDocument(Self.textWithFigure, style: style(design), appearance: .darkAqua, width: 1000)
-        let light = try await picture(of: changed)
+        let light = try await changed.picture()
         changed.window.appearance = NSAppearance(named: .darkAqua)
-        let dark = try await picture(of: changed)
-        let expected = try await picture(of: opened)
+        let dark = try await changed.picture()
+        let expected = try await opened.picture()
         #expect(dark != light)
         #expect(dark == expected)
     }
@@ -248,8 +219,8 @@ extension DocumentProbe {
         }
         let setext = await open(headings.setext)
         let hash = await open(headings.hash)
-        let shown = try await picture(of: setext)
-        let expected = try await picture(of: hash)
+        let shown = try await setext.picture()
+        let expected = try await hash.picture()
         #expect(shown == expected)
         #expect(abs(try #require(setext.scrollKnobProportion) - #require(hash.scrollKnobProportion)) < 1e-4)
     }

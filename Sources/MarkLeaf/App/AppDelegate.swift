@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var model = AppModel(settings: AppSettings(launch: launch))
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // The app has tabs of its own, and the system's would be a second row of them.
+        NSWindow.allowsAutomaticWindowTabbing = false
         model.applySettings()
     }
 
@@ -14,16 +16,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         if let file = launch.file {
-            Task { await model.session.open(file) }
+            Task { await model.workspace.open([file]) }
         }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        Task { await model.session.open(firstOf: urls) }
+        Task { await model.workspace.open(urls) }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.workspace.folder?.refresh()
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model.session.mayDiscardDocument() ? .terminateNow : .terminateCancel
+        model.workspace.mayCloseWindow() ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

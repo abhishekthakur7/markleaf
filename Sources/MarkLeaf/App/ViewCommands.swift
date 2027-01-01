@@ -5,37 +5,53 @@ struct ViewCommands: Commands {
     let model: AppModel
 
     private var settings: AppSettings { model.settings }
-    private var session: DocumentSession { model.session }
+    private var workspace: Workspace { model.workspace }
+    private var session: DocumentSession { workspace.front }
 
     var body: some Commands {
         CommandGroup(before: .toolbar) {
             Button(session.isEditing ? "Done Editing" : "Edit Document") { session.toggleEditing() }
                 .keyboardShortcut("e")
-                .disabled(session.fileURL == nil)
+                .disabled(!session.hasText)
             Divider()
-            Button("Bigger Text") { settings.changeTextSize(by: TypeMeasure.textSize.step) }
+            let kind = session.kind
+            let step = TypeMeasure.textSize(for: kind).step
+            Button("Bigger Text") { settings.changeTextSize(by: step, of: kind) }
                 .keyboardShortcut("+")
-                .disabled(!settings.canEnlargeText)
-            Button("Smaller Text") { settings.changeTextSize(by: -TypeMeasure.textSize.step) }
+                .disabled(!settings.canChangeTextSize(by: step, of: kind))
+            Button("Smaller Text") { settings.changeTextSize(by: -step, of: kind) }
                 .keyboardShortcut("-")
-                .disabled(!settings.canShrinkText)
-            Button("Default Text Size") { settings.restoreTextSize() }
+                .disabled(!settings.canChangeTextSize(by: -step, of: kind))
+            Button("Default Text Size") { settings.restoreTextSize(of: kind) }
                 .keyboardShortcut("0")
             Divider()
-            if settings.design.hasSidebar {
-                Button(settings.showsSidebar ? "Hide Sidebar" : "Show Sidebar") {
+            if settings.design.hasSidebar || workspace.folder != nil {
+                let name = settings.design.hasSidebar ? "Sidebar" : "Files and Contents"
+                Button(settings.showsSidebar ? "Hide \(name)" : "Show \(name)") {
                     withAnimation { settings.showsSidebar.toggle() }
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
                 Divider()
             }
         }
+        // ⇧⌘] and ⇧⌘[ do the same, from the window: a menu item has room for one shortcut.
+        CommandGroup(before: .windowList) {
+            Button("Show Next Tab") { workspace.selectNext() }
+                .keyboardShortcut(.tab, modifiers: .control)
+                .disabled(workspace.tabs.count < 2)
+            Button("Show Previous Tab") { workspace.selectPrevious() }
+                .keyboardShortcut(.tab, modifiers: [.control, .shift])
+                .disabled(workspace.tabs.count < 2)
+            Divider()
+        }
     }
 }
 
 /// Edit ▸ Find. Use Selection for Find has no shortcut, as ⌘E is for editing the document.
 struct FindCommands: Commands {
-    let session: DocumentSession
+    let workspace: Workspace
+
+    private var session: DocumentSession { workspace.front }
 
     var body: some Commands {
         CommandGroup(after: .pasteboard) {
@@ -51,7 +67,7 @@ struct FindCommands: Commands {
                     .keyboardShortcut("g", modifiers: [.command, .shift])
                 item("Use Selection for Find", .setSearchString)
             }
-            .disabled(session.fileURL == nil)
+            .disabled(!session.hasText)
         }
     }
 

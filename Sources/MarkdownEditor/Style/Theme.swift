@@ -129,6 +129,24 @@ final class Theme {
 
     subscript<Value>(dynamicMember member: KeyPath<Values, Value>) -> Value { values[keyPath: member] }
 
+    private lazy var plainMeasures = PageMeasures(for: style, kind: .plainText)
+
+    /// All there is to how a line of plain text looks.
+    private(set) lazy var plainAttributes: [NSAttributedString.Key: Any] = {
+        let text = plainMeasures.body
+        let paragraph = NSMutableParagraphStyle()
+        text.setLineHeight(of: paragraph)
+        text.setTabStops(of: paragraph)
+        var attributes = text.attributes
+        attributes[.paragraphStyle] = paragraph
+        attributes[.ligature] = 0
+        return attributes
+    }()
+
+    func measures(of kind: DocumentKind) -> PageMeasures {
+        kind == .plainText ? plainMeasures : measures
+    }
+
     var body: TextStyle { measures.body }
     var columnWidth: CGFloat { measures.columnWidth }
     var preferredOutset: CGFloat { measures.preferredOutset }

@@ -6,6 +6,8 @@ A native macOS reader and editor for Markdown, built for long documents. It show
 
 - **Reading:** tables, task lists, pictures, video, YouTube videos and Mermaid diagrams are shown in place. Code is coloured for 14 languages.
 - **Editing:** press Edit and type in the same view. Markdown marks show only in the block the caret is in.
+- **Folders:** open a folder to browse its files and subfolders beside the document. A click previews a file, and a double click keeps it open in a tab.
+- **Other text files:** any text file that is not Markdown (`.txt`, code, JSON and so on) is shown and edited as plain text, in a font and size of its own.
 - **Outline:** the document's headings, in a sidebar or the page margin.
 - **Themes:** Native and Editorial, each in light and dark, with your own fonts, text size, line spacing and line width.
 - **Long documents:** a 50,000-line file stays quick to open and scroll. Over 75,000 lines, editing is plain source beside a preview.
@@ -50,7 +52,7 @@ Other scripts:
 | `Scripts/artwork.sh` | Makes the icon and the disk image's picture again (needs Xcode) |
 | `python3 Scripts/make_fixtures.py Fixtures` | Writes long sample documents to try the app on |
 
-Launch options open a file and set the look without changing saved settings:
+Launch options open a file or a folder and set the look without changing saved settings:
 
 ```sh
 open "$(Scripts/build.sh)" --args --file "$PWD/README.md" --design=editorial --appearance=dark
@@ -71,7 +73,7 @@ One Swift package with three modules, each a folder in `Sources/`. An arrow is a
 
 ```mermaid
 flowchart TD
-    Reader["<b>MarkLeaf</b><br/>the app: window, themes, outline lists, settings"]
+    Reader["<b>MarkLeaf</b><br/>the app: window, folder and tabs, themes, outline lists, settings"]
     Editor["<b>MarkdownEditor</b><br/>the document view: rendering, embeds, editing, scrolling"]
     Core["<b>MarkdownCore</b><br/>parsing and incremental reparsing"]
     Cmark["<b>cmark-gfm</b><br/>GitHub's Markdown parser"]

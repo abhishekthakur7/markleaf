@@ -31,6 +31,14 @@ struct TextStyle {
         self.lineHeight = lineHeight
     }
 
+    /// The one way that a text which is not markdown is set.
+    init(plainTextOf style: DocumentStyle) {
+        let size = CGFloat(style.plainTextSize)
+        self.init(
+            style.plainTextFont, size: size, lineHeight: 1.55 * size, color: style.palette.text, figures: .tabular
+        )
+    }
+
     var attributes: [NSAttributedString.Key: Any] {
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
         if tracking != 0 {

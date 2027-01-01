@@ -5,15 +5,15 @@ import SwiftUI
 struct DocumentPage: View {
     let model: AppModel
 
-    private var session: DocumentSession { model.session }
+    private var session: DocumentSession { model.workspace.front }
 
     var body: some View {
         let colors = PageColors(model.settings.style.palette)
         DocumentHost(controller: session.documentController)
             .ignoresSafeArea()
             .overlay {
-                // Without a document there is an empty text view, whose scroll bar would show.
-                if session.fileURL == nil {
+                // Without a text there is an empty text view, whose scroll bar would show.
+                if !session.hasText {
                     Color.clear.background(colors.page)
                 }
             }
@@ -23,10 +23,16 @@ struct DocumentPage: View {
                     ContentUnavailableView(
                         "No Document",
                         systemImage: "doc.text",
-                        description: Text("Open a markdown file with ⌘O.")
+                        description: Text("Open a file or a folder with ⌘O.")
                     )
                 case .opening(let name):
                     OpeningNotice(name: name, colors: colors)
+                case .cannotDisplay(let name):
+                    ContentUnavailableView(
+                        "“\(name)” can’t be displayed",
+                        systemImage: "doc",
+                        description: Text("MarkLeaf shows Markdown and plain-text files.")
+                    )
                 case nil:
                     EmptyView()
                 }

@@ -1,7 +1,7 @@
 import AppKit
 
-/// A table of the document's sections. Undo and Redo stay the document's while it has the keyboard.
-final class SectionTableView: NSTableView {
+/// A table in a sidebar. Undo and Redo stay the document's while it has the keyboard.
+class SectionTableView: NSTableView {
     weak var undoTarget: AnyObject?
 
     override func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? {
