@@ -46,18 +46,23 @@ final class Disk {
     }
 
     /// Returns once the held file is being read, which it goes on being until resumed.
-    func reader(of name: String) async throws -> CheckedContinuation<Void, Never> {
-        try await wait { readers[name] != nil }
+    func reader(
+        of name: String, sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws -> CheckedContinuation<Void, Never> {
+        try await wait(until: { readers[name] != nil }, sourceLocation: sourceLocation)
         return readers.removeValue(forKey: name)!
     }
 }
 
-/// Lets what can run do so until `condition` holds, and fails if it is not going to.
+/// Lets what can run do so until `condition` holds, and fails if it is not going to. It gives up
+/// after so many turns, not so many seconds: every test shares the main actor, so on a slow machine
+/// the others can take most of any stretch of time, and a turn is what lets the awaited work go on.
 @MainActor
 func wait(until condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
-    let deadline = ContinuousClock.now + .seconds(20)
-    while !condition(), ContinuousClock.now < deadline {
+    var turnsLeft = 20_000
+    while !condition(), turnsLeft > 0 {
         try await Task.sleep(for: .milliseconds(1))
+        turnsLeft -= 1
     }
     try #require(condition(), sourceLocation: sourceLocation)
 }
