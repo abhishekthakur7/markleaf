@@ -1,0 +1,102 @@
+import AppKit
+import MarkdownCore
+
+/// Column widths and row heights for a table at a given width.
+final class TableLayout {
+    struct Measurement {
+        var columnWidths: [CGFloat] = []
+        var rowHeights: [CGFloat] = []
+
+        var size: CGSize {
+            CGSize(width: columnWidths.reduce(0, +), height: rowHeights.reduce(0, +))
+        }
+    }
+
+    let style: TableStyle
+    /// The first is the header.
+    let rows: [[NSAttributedString]]
+    private let naturalWidths: [CGFloat]
+    /// What the columns take with every word whole.
+    private let leastWidths: [CGFloat]
+    private var cached: (width: CGFloat, measurement: Measurement)?
+
+    init(content: TableContent, style: TableStyle) {
+        self.style = style
+        let columnCount = max(content.header.count, content.rows.map(\.count).max() ?? 0)
+
+        func cells(_ texts: [String], _ text: TextStyle) -> [NSAttributedString] {
+            (0..<columnCount).map { column in
+                let alignment: NSTextAlignment = switch column < content.alignments.count ? content.alignments[column] : .leading {
+                case .leading: .left
+                case .center: .center
+                case .trailing: .right
+                }
+                return NSAttributedString(
+                    string: column < texts.count ? texts[column] : "", attributes: text.drawingAttributes(alignment: alignment)
+                )
+            }
+        }
+
+        let rows = [cells(content.header, style.header)] + content.rows.map { cells($0, style.cell) }
+        self.rows = rows
+        // Longer text wraps, so that one column does not take the room of all others.
+        let widestColumn = 20 * style.cell.font.pointSize
+        naturalWidths = (0..<columnCount).map { column in
+            let widest = rows.map { ceil($0[column].size().width) }.max() ?? 0
+            return min(widest, widestColumn) + Self.gap(before: column, style)
+        }
+        leastWidths = zip(naturalWidths, 0...).map { natural, column in
+            let widestWord = rows.map { Self.widestWord(in: $0[column]) }.max() ?? 0
+            return min(ceil(widestWord) + Self.gap(before: column, style), natural)
+        }
+    }
+
+    private static func widestWord(in cell: NSAttributedString) -> CGFloat {
+        guard cell.length > 0 else { return 0 }
+        let attributes = cell.attributes(at: 0, effectiveRange: nil)
+        return cell.string.split(separator: " ").map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 0
+    }
+
+    static func gap(before column: Int, _ style: TableStyle) -> CGFloat {
+        column == 0 ? 0 : style.columnGap
+    }
+
+    /// The columns share the whole width in proportion to what is in them. Where that is not enough
+    /// for all of it, text wraps, and words break only when not even they fit.
+    private func columnWidths(fitting width: CGFloat) -> [CGFloat] {
+        let natural = naturalWidths.reduce(0, +)
+        let least = leastWidths.reduce(0, +)
+        if natural <= width || natural <= least {
+            // Only a single column with nothing in it takes no room at all.
+            return natural > 0 ? naturalWidths.map { $0 * width / natural } : [width]
+        }
+        if least >= width {
+            return leastWidths.map { $0 * width / least }
+        }
+        let share = (width - least) / (natural - least)
+        return zip(naturalWidths, leastWidths).map { $1 + ($0 - $1) * share }
+    }
+
+    func measure(fitting width: CGFloat) -> Measurement {
+        if let cached, cached.width == width {
+            return cached.measurement
+        }
+        var measurement = Measurement()
+        measurement.columnWidths = columnWidths(fitting: width)
+        measurement.rowHeights = rows.enumerated().map { row, cells in
+            let tallest = cells.enumerated().map { column, cell in
+                Self.height(of: cell, in: measurement.columnWidths[column] - Self.gap(before: column, style))
+            }.max() ?? 0
+            return style.rowHeight(ofContent: tallest, row: row - 1, of: rows.count - 1)
+        }
+        cached = (width, measurement)
+        return measurement
+    }
+
+    static func height(of cell: NSAttributedString, in width: CGFloat) -> CGFloat {
+        // An empty string carries no attributes and would measure as a line of the default font.
+        guard cell.length > 0 else { return 0 }
+        let available = CGSize(width: max(width, 1), height: .greatestFiniteMagnitude)
+        return cell.boundingRect(with: available, options: [.usesLineFragmentOrigin, .usesFontLeading]).height
+    }
+}

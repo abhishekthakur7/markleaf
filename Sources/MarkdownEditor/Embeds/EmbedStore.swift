@@ -1,0 +1,213 @@
+import Foundation
+import MarkdownCore
+
+/// Owns the attachments for a document's embed blocks and keeps each one alive across edits.
+///
+/// An attachment stays with its block for as long as the block's markdown does, so typing elsewhere
+/// in the document does not recreate a rendered diagram or interrupt a playing video. A document has
+/// one set of them, which goes with whichever pane shows it rendered.
+@MainActor
+final class EmbedStore {
+    private var context = EmbedContext()
+    var look: EmbedLook
+    var onChange: ((NSRange) -> Void)?
+    /// The part of the text that is in view, as it was last laid out, if embeds are shown at all.
+    var visibleRange: () -> NSRange? = { nil }
+
+    private struct Entry {
+        var range: NSRange
+        let source: String
+        let attachment: EmbedAttachment
+    }
+
+    private let providers: [any EmbedProvider]
+    /// In document order.
+    private var entries: [Entry] = [] {
+        didSet { releaseDropped() }
+    }
+    private var nearby: [EmbedAttachment] = []
+    private var lastVisibleRange = NSRange(location: 0, length: 0)
+    private var isLookAheadScheduled = false
+
+    init(look: EmbedLook, youTube: YouTubeAccess) {
+        self.look = look
+        providers = [MermaidEmbedProvider(), TableEmbedProvider(), MediaEmbedProvider(youTube: youTube)]
+    }
+
+    /// How tall a line of `block` is taken to be before it is laid out, or `nil` when the block is not
+    /// one to embed. The attachment stands on the block's first line, and the others take no room.
+    func estimatedHeight(of block: Block, beginsBlock: Bool, in theme: Theme, pageWidth: CGFloat) -> CGFloat? {
+        guard let provider = provider(for: block) else { return nil }
+        return beginsBlock ? provider.estimatedHeight(of: block, in: theme, pageWidth: pageWidth) : 0
+    }
+
+    /// Call before another document is shown. No attachment is carried over to it, as files can have
+    /// changed since theirs were made.
+    func reset(to context: EmbedContext) {
+        self.context = context
+        entries = []
+    }
+
+    /// Moves the attachments of `other` here, for a pane that takes over showing its document.
+    func takeAttachments(from other: EmbedStore) {
+        context = other.context
+        entries = other.entries
+        other.entries = []
+        for entry in entries {
+            observe(entry.attachment)
+        }
+        viewDidMove()
+    }
+
+    /// Matches attachments to a whole document, keeping those whose markdown is still in it.
+    func update(for document: ParsedDocument, text: NSString) {
+        var spare = Spare(entries)
+        entries = makeEntries(for: document.blocks[...], text: text, reusing: &spare)
+    }
+
+    /// Follows a reparse. Attachments of blocks that only moved move along; only the changed part
+    /// of the document is matched again.
+    func update(for reparse: Reparse, text: NSString) {
+        let change = reparse.change
+        var kept: [Entry] = []
+        var dropped: [Entry] = []
+        for var entry in entries {
+            if entry.range.location >= change.range.upperBound {
+                entry.range.location += change.lengthDelta
+            } else if entry.range.upperBound > change.range.location {
+                dropped.append(entry)
+                continue
+            }
+            if let changed = reparse.changedRange, NSIntersectionRange(changed, entry.range).length > 0 {
+                dropped.append(entry)
+            } else {
+                kept.append(entry)
+            }
+        }
+        guard let changed = reparse.changedRange else {
+            entries = kept
+            return
+        }
+        var spare = Spare(dropped)
+        let remade = makeEntries(for: reparse.document.blocks(overlapping: changed), text: text, reusing: &spare)
+        entries = (kept + remade).sorted { $0.range.location < $1.range.location }
+    }
+
+    /// The attachment to display for the block starting at `location`, if it has one that is usable.
+    func attachment(forBlockAt location: Int) -> EmbedAttachment? {
+        let index = firstEntry(startingAtOrAfter: location)
+        guard index < entries.count, entries[index].range.location == location, !entries[index].attachment.isUnavailable
+        else { return nil }
+        entries[index].attachment.prepare(in: look)
+        return entries[index].attachment
+    }
+
+    private func firstEntry(startingAtOrAfter location: Int) -> Int {
+        entries.partitioningIndex { $0.range.location >= location }
+    }
+
+    /// TextKit lays out exactly what is in view and first asks for an embed in the frame that shows
+    /// it, which is too late to decode a picture. So the next few in the direction of travel are told
+    /// ahead of that.
+    private enum LookAhead {
+        /// In UTF-16 units; at least a third of a screen of dense text, which brisk scrolling takes
+        /// several frames to cover. Each picture held ahead of time is memory in use.
+        static let distance = 1_500
+        /// Together with what is in view, no more pictures than `ImageCache` has room for.
+        static let count = 2
+        /// Lets the scrolling be laid out first. Shorter than a frame.
+        static let delay: DispatchTimeInterval = .milliseconds(8)
+    }
+
+    /// Call when other text may have come into view.
+    func viewDidMove() {
+        guard !isLookAheadScheduled else { return }
+        isLookAheadScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + LookAhead.delay) { [weak self] in
+            self?.isLookAheadScheduled = false
+            self?.lookAhead()
+        }
+    }
+
+    private func lookAhead() {
+        let visible = visibleRange()
+        let upcoming = visible.map(entriesAhead) ?? []
+        for attachment in nearby where !upcoming.contains(where: { $0 === attachment }) {
+            attachment.viewIsFar()
+        }
+        for attachment in upcoming where !nearby.contains(where: { $0 === attachment }) {
+            attachment.prepare(in: look)
+            attachment.viewIsNear()
+        }
+        nearby = upcoming
+        lastVisibleRange = visible ?? lastVisibleRange
+    }
+
+    private func releaseDropped() {
+        nearby.removeAll { attachment in
+            guard !entries.contains(where: { $0.attachment === attachment }) else { return false }
+            attachment.viewIsFar()
+            return true
+        }
+    }
+
+    private func entriesAhead(of visible: NSRange) -> [EmbedAttachment] {
+        let isMovingBack = visible.location < lastVisibleRange.location
+        let start = firstEntry(startingAtOrAfter: visible.location)
+        let end = firstEntry(startingAtOrAfter: visible.upperBound)
+        let ahead = isMovingBack
+            ? entries[..<start].suffix(LookAhead.count).filter { visible.location - $0.range.upperBound < LookAhead.distance }
+            : entries[end...].prefix(LookAhead.count).filter { $0.range.location - visible.upperBound < LookAhead.distance }
+        // One that was told and has since come into view must not lose its content before its view asks for it.
+        let arrived = entries[start..<end].filter { entry in nearby.contains { $0 === entry.attachment } }
+        return (arrived + ahead).map(\.attachment)
+    }
+
+    /// Attachments no longer matched to a block, to be handed to blocks with the same markdown.
+    private struct Spare {
+        private var attachments: [String: [EmbedAttachment]] = [:]
+
+        init(_ entries: [Entry]) {
+            for entry in entries.reversed() {
+                attachments[entry.source, default: []].append(entry.attachment)
+            }
+        }
+
+        mutating func take(_ source: String) -> EmbedAttachment? {
+            attachments[source]?.popLast()
+        }
+    }
+
+    private func provider(for block: Block) -> (any EmbedProvider)? {
+        providers.first { $0.canEmbed(block) }
+    }
+
+    private func makeEntries(for blocks: ArraySlice<Block>, text: NSString, reusing spare: inout Spare) -> [Entry] {
+        var made: [Entry] = []
+        for block in blocks {
+            guard block.range.upperBound <= text.length,
+                  let provider = provider(for: block)
+            else { continue }
+            let source = text.substring(with: block.range)
+            guard let attachment = spare.take(source) ?? makeAttachment(with: provider, block: block, source: source)
+            else { continue }
+            made.append(Entry(range: block.range, source: source, attachment: attachment))
+        }
+        return made
+    }
+
+    private func makeAttachment(with provider: any EmbedProvider, block: Block, source: String) -> EmbedAttachment? {
+        guard let attachment = provider.makeAttachment(for: block, source: source, context: context) else { return nil }
+        observe(attachment)
+        return attachment
+    }
+
+    private func observe(_ attachment: EmbedAttachment) {
+        attachment.onChange = { [weak self, weak attachment] in
+            guard let self, let attachment,
+                  let entry = entries.first(where: { $0.attachment === attachment })
+            else { return }
+            onChange?(entry.range)
+        }
+    }
+}

@@ -1,0 +1,27 @@
+# SwiftPM
+.build/
+.swiftpm/
+
+# Xcode
+*.xcodeproj
+xcuserdata/
+DerivedData/
+
+# App bundles and working copies
+build/
+*.dmg
+
+# Large sample documents made by Scripts/make_fixtures.py
+Fixtures/
+
+# Python
+__pycache__/
+
+# macOS
+.DS_Store
+
+# Local agent settings
+.claude/settings.local.json
+
+# Design material kept local
+/mockups/

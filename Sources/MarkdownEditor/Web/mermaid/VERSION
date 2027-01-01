@@ -1,0 +1,7 @@
+11.17.2
+
+Mermaid, https://github.com/mermaid-js/mermaid
+The version is the one the bundle reports; the files do not say where this copy was downloaded from.
+
+When the major version changes, change the "mermaid-11" cache key in DiagramRenderer.swift.
+Update the Mermaid section of Support/ThirdPartyNotices.txt with every change of version.

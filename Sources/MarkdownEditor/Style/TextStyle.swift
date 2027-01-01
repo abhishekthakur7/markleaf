@@ -1,0 +1,100 @@
+import AppKit
+
+enum Figures {
+    case standard, oldStyle, tabular
+    /// Old-style figures among capitals of the same height.
+    case smallCapitals
+}
+
+/// How one kind of text is set.
+struct TextStyle {
+    let font: NSFont
+    let strongFont: NSFont
+    let color: NSColor
+    let tracking: CGFloat
+    /// From one line to the next.
+    let lineHeight: CGFloat
+
+    /// `lineHeight` and `tracking` are in points.
+    init(
+        _ face: FontFace, size: CGFloat, weight: NSFont.Weight = .regular, isItalic: Bool = false,
+        lineHeight: CGFloat, tracking: CGFloat = 0, color: NSColor, figures: Figures = .standard
+    ) {
+        func font(_ weight: NSFont.Weight) -> NSFont {
+            let font = face.font(ofSize: size, weight: weight).with(figures)
+            return isItalic ? font.adding(.italic) : font
+        }
+        self.font = font(weight)
+        strongFont = font(.bold)
+        self.color = color
+        self.tracking = tracking
+        self.lineHeight = lineHeight
+    }
+
+    var attributes: [NSAttributedString.Key: Any] {
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        if tracking != 0 {
+            attributes[.kern] = tracking
+        }
+        return attributes
+    }
+
+    /// Sets the line height as a fixed line and spacing above it rather than as a taller line, which
+    /// would make the caret as tall. TextKit leaves the spacing out above the first line of a document.
+    func setLineHeight(of paragraph: NSMutableParagraphStyle) {
+        let height = min(glyphHeight, lineHeight)
+        paragraph.minimumLineHeight = height
+        paragraph.maximumLineHeight = height
+        paragraph.lineSpacing = lineHeight - height
+    }
+
+    /// For text that is only drawn. A line's room beyond its glyphs goes above them, so such text is
+    /// drawn `drop` higher to sit in the middle.
+    func drawingAttributes(alignment: NSTextAlignment) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = alignment
+        paragraph.minimumLineHeight = lineHeight
+        paragraph.maximumLineHeight = lineHeight
+        var attributes = attributes
+        attributes[.paragraphStyle] = paragraph
+        return attributes
+    }
+
+    /// How much lower text is than in the middle of its line, because of where the spacing goes.
+    var drop: CGFloat { (lineHeight - glyphHeight) / 2 }
+
+    var glyphHeight: CGFloat { font.ascender - font.descender + font.leading }
+
+    /// The average over ordinary text.
+    var characterWidth: CGFloat {
+        let sample = Self.sample as NSString
+        return sample.size(withAttributes: [.font: font, .kern: tracking]).width / CGFloat(sample.length)
+    }
+
+    private static let sample = """
+        A weather station is a small project with a long tail. The hardware takes a weekend. Trusting the numbers \
+        takes a season, because every sensor lies a little and each one lies in its own way.
+        """
+}
+
+extension NSFont {
+    fileprivate func with(_ figures: Figures) -> NSFont {
+        let features: [(type: Int, selector: Int)] = switch figures {
+        case .standard: []
+        case .oldStyle: [(kNumberCaseType, kLowerCaseNumbersSelector), (kNumberSpacingType, kProportionalNumbersSelector)]
+        case .smallCapitals:
+            [
+                (kNumberCaseType, kLowerCaseNumbersSelector), (kNumberSpacingType, kProportionalNumbersSelector),
+                (kLowerCaseType, kLowerCaseSmallCapsSelector), (kUpperCaseType, kUpperCaseSmallCapsSelector),
+            ]
+        case .tabular: [(kNumberCaseType, kUpperCaseNumbersSelector), (kNumberSpacingType, kMonospacedNumbersSelector)]
+        }
+        guard !features.isEmpty else { return self }
+        let descriptor = fontDescriptor.addingAttributes([
+            .featureSettings: features.map {
+                [NSFontDescriptor.FeatureKey.typeIdentifier: $0.type, .selectorIdentifier: $0.selector]
+            },
+        ])
+        return NSFont(descriptor: descriptor, size: pointSize) ?? self
+    }
+}

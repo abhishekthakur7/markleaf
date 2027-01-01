@@ -1,0 +1,72 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  # A manual run builds the same disk image and keeps it with the run, without publishing a release.
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  release:
+    needs: check
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag names the app's version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(plutil -extract CFBundleShortVersionString raw Support/Info.plist)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Support/Info.plist. Release with Scripts/release.sh."
+            exit 1
+          fi
+
+      - name: Build
+        id: build
+        run: |
+          built=$(Scripts/build.sh)
+          codesign --verify --deep --strict "$built"
+          image="markleaf-$(plutil -extract CFBundleShortVersionString raw Support/Info.plist).dmg"
+          Scripts/disk-image.sh "$built" "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: markleaf
+          path: ${{ steps.build.outputs.image }}
+          # A second attempt of the same run uploads under the same name.
+          overwrite: true
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: |
+          # An interrupted upload leaves a draft, and creating the release again would add a second one beside it.
+          # Listing succeeds with nothing to show when there is no release, so a failure here is a real one and stops.
+          isDraft=$(gh release list --json tagName,isDraft \
+            --jq ".[] | select(.tagName == \"$GITHUB_REF_NAME\") | .isDraft")
+          case "$isDraft" in
+            false)
+              echo "$GITHUB_REF_NAME is already published."
+              exit 0
+              ;;
+            true) gh release delete "$GITHUB_REF_NAME" --yes ;;
+          esac
+          gh release create "$GITHUB_REF_NAME" "$IMAGE" \
+            --title "MarkLeaf ${GITHUB_REF_NAME#v}" --generate-notes
+
+      - name: Update the Homebrew cask
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run homebrew.yml --ref main

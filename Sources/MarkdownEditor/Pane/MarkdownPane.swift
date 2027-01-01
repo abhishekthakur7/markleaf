@@ -1,0 +1,466 @@
+import AppKit
+import MarkdownCore
+
+/// One scrollable markdown text view that can show the same text in any `EditorMode`.
+///
+/// The text storage always holds the raw markdown. What is drawn for each line is produced on demand
+/// by `LineStyler`, and TextKit 2 only asks for lines near the viewport, so the cost of styling
+/// follows what is on screen rather than the size of the document.
+@MainActor
+final class MarkdownPane: NSObject {
+    let scrollView: PageScrollView
+    let textView: MarkdownTextView
+    let viewport: TextViewport
+    /// Shared by the panes of a document, though only an editable one adds to it.
+    let history: UndoManager
+    private var mode: EditorMode
+
+    var onEdit: ((TextEdit) -> Void)?
+    var onScroll: (() -> Void)?
+    /// Called with each reparse that is taken in, how many edits it covers, and the text it describes.
+    var onReparse: ((Reparse, _ edits: Int, _ text: NSString) -> Void)?
+
+    let youTube: YouTubeAccess
+    private let parse: LiveParse
+    private let styler: LineStyler
+    private var embeds: EmbedStore { styler.embeds }
+    private var reveal = SyntaxReveal()
+    private let releaser: LineReleaser
+    private var pendingInvalidation: NSRange?
+    private var hasUnfinishedEdit = false
+    private var isApplyingExternalChange = false
+    private var observers: [any NSObjectProtocol] = []
+
+    init(mode: EditorMode, style: DocumentStyle, history: UndoManager, youTube: YouTubeAccess) {
+        self.mode = mode
+        self.history = history
+        self.youTube = youTube
+        let textView = MarkdownTextView(usingTextLayoutManager: true)
+        styler = LineStyler(style: style, isDark: textView.effectiveAppearance.isDark, youTube: youTube)
+        guard let storage = textView.textStorage else {
+            fatalError("The text view has no storage")
+        }
+        self.textView = textView
+        scrollView = PageScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.documentView = textView
+        viewport = TextViewport(scrollView: scrollView, textView: textView)
+        parse = LiveParse(of: storage)
+        releaser = LineReleaser(storage: storage, viewport: viewport)
+        super.init()
+        configureTextView()
+        observeEnvironment()
+        applyModeSettings()
+    }
+
+    isolated deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    var text: String { textView.string }
+    var document: ParsedDocument { parse.document }
+
+    // MARK: View
+
+    /// What to put on screen.
+    var view: NSView { scrollView }
+
+    var hasKeyboard: Bool {
+        (textView.window?.firstResponder as? NSView)?.isDescendant(of: view) ?? false
+    }
+
+    func takeKeyboard() {
+        textView.window?.makeFirstResponder(textView)
+    }
+
+    var topFadeHeight: CGFloat {
+        get { scrollView.topFadeHeight }
+        set { scrollView.topFadeHeight = newValue }
+    }
+
+    /// How far the column of rendered text would be from the sides of the view, if it were `width` wide.
+    func leadingMargin(forWidth width: CGFloat, measures: PageMeasures) -> CGFloat {
+        let scrollBar = scrollView.frame.width - viewport.openRect.width
+        return PageLayout(width: width - scrollBar, measures: measures, isSource: false).inset.width
+    }
+
+    // MARK: Place
+
+    /// Called after each layout, which every scroll and every change leads to.
+    var onLayout: (() -> Void)? {
+        get { viewport.onLayout }
+        set { viewport.onLayout = newValue }
+    }
+
+    /// Where the line at the top of the view starts. Lays out first.
+    var currentTopLineOffset: Int { viewport.currentTopLineOffset }
+
+    /// Like `currentTopLineOffset`, but as of the last layout instead of making one.
+    var lastTopLineOffset: Int? { viewport.lastTopLineOffset }
+
+    func scrollToCharacter(_ offset: Int) {
+        viewport.scrollToCharacter(offset)
+    }
+
+    // MARK: Content
+
+    /// Replaces the document with another one, whose relative paths resolve against `baseURL`.
+    func setContent(text: String, document: ParsedDocument, baseURL: URL?) {
+        embeds.reset(to: EmbedContext(baseURL: baseURL))
+        replaceText(with: text, parsedAs: document)
+    }
+
+    /// Replaces the document with the one `other` shows, taking over its embeds.
+    func setContent(takingOver other: MarkdownPane) {
+        takeEmbeds(from: other)
+        replaceText(with: other.text, parsedAs: other.document)
+    }
+
+    /// Takes over the embeds of `other`, which shows the same text, so that each block goes on showing
+    /// what it did. `other` has none until it takes them back, and is to show source meanwhile.
+    func takeEmbeds(from other: MarkdownPane) {
+        embeds.takeAttachments(from: other.embeds)
+    }
+
+    private func replaceText(with text: String, parsedAs document: ParsedDocument) {
+        isApplyingExternalChange = true
+        show(document, of: text as NSString)
+        reveal = SyntaxReveal()
+        textView.string = text
+        isApplyingExternalChange = false
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        viewport.scroll(toY: 0)
+        embeds.viewDidMove()
+    }
+
+    func performFind(_ action: NSTextFinder.Action) {
+        let item = NSMenuItem()
+        item.tag = action.rawValue
+        textView.performTextFinderAction(item)
+    }
+
+    /// Replays edits made elsewhere, together with the reparse of this document that they lead to.
+    func apply(_ edits: [TextEdit], reparse: Reparse) {
+        guard let storage = textView.textStorage else { return }
+        viewport.keepPlace {
+            isApplyingExternalChange = true
+            textView.textContentStorage?.performEditingTransaction {
+                for edit in edits {
+                    storage.replaceCharacters(in: edit.range, with: edit.replacement)
+                }
+            }
+            isApplyingExternalChange = false
+            parse.replace(with: reparse.document)
+            follow(reparse, covering: edits.count)
+            finishEdit()
+        }
+    }
+
+    /// Switches mode, keeping the text at the top of the view in place.
+    ///
+    /// Pass `document` when a current parse is already at hand; otherwise one is made if needed.
+    func setMode(_ newMode: EditorMode, document newDocument: ParsedDocument? = nil) {
+        viewport.keepPlace {
+            if let newDocument {
+                show(newDocument, of: text as NSString)
+            } else if newMode != .source, parse.isOutdated {
+                show(MarkdownParser.parse(text), of: text as NSString)
+            }
+            let switchesRendering = (mode == .source) != (newMode == .source)
+            mode = newMode
+            applyModeSettings()
+            if switchesRendering {
+                viewport.estimateHeights()
+            }
+            moveReveal()
+            invalidateDisplay()
+        }
+    }
+
+    /// Shows the same text in another style, keeping what is at the top of the view there.
+    func setStyle(_ style: DocumentStyle) {
+        guard style != styler.style else { return }
+        viewport.restyle {
+            styler.style = style
+            applyTheme()
+            styler.outset = updateInsets()
+            invalidateDisplay()
+        }
+    }
+
+    /// Text follows the appearance by itself; diagrams have to be made again.
+    private func appearanceDidChange() {
+        let isDark = textView.effectiveAppearance.isDark
+        guard isDark != styler.isDark else { return }
+        styler.isDark = isDark
+        viewport.keepPlace { invalidateDisplay() }
+        embeds.viewDidMove()
+    }
+
+    private func show(_ newDocument: ParsedDocument, of text: NSString) {
+        parse.replace(with: newDocument)
+        embeds.update(for: newDocument, text: text)
+    }
+
+    /// Takes in what a reparse changed. It is drawn once the edit is finished.
+    private func follow(_ reparse: Reparse, covering edits: Int) {
+        guard let storage = textView.textStorage else { return }
+        hasUnfinishedEdit = true
+        embeds.update(for: reparse, text: storage.mutableString)
+        onReparse?(reparse, edits, storage.mutableString)
+        // Without a block that changed, one may be gone from between two others.
+        let changed = reparse.document.rangeWithSpacing(
+            around: reparse.changedRange ?? NSRange(location: reparse.change.range.location, length: 0)
+        )
+        invalidateWhenEditIsFinished(changed)
+    }
+
+    private func invalidateWhenEditIsFinished(_ range: NSRange) {
+        pendingInvalidation = pendingInvalidation.map { NSUnionRange($0, range) } ?? range
+    }
+
+    // MARK: Setup
+
+    private func configureTextView() {
+        textView.autoresizingMask = [.width, .height]
+        textView.delegate = self
+        textView.textStorage?.delegate = self
+        textView.textContentStorage?.delegate = self
+        textView.textLayoutManager?.delegate = self
+
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.usesFindBar = true
+        textView.isIncrementalSearchingEnabled = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.isContinuousSpellCheckingEnabled = false
+        textView.textContainer?.lineFragmentPadding = 0
+        textView.font = styler.theme.body.font
+        scrollView.drawsBackground = true
+        applyTheme()
+        textView.appearanceDidChange = { [weak self] in self?.appearanceDidChange() }
+        textView.takesClick = { [weak self] in self?.toggleCheckbox(at: $0) ?? false }
+
+        embeds.visibleRange = { [weak self] in
+            guard let self, mode != .source else { return nil }
+            return viewport.linesInView(margin: 0)
+        }
+        viewport.estimateLines = { [weak self] in self?.estimateLines(in: $0) ?? [] }
+        embeds.onChange = { [weak self] range in
+            self?.viewport.keepPlace { self?.invalidateDisplay(range) }
+        }
+        releaser.invalidateDisplay = { [weak self] in self?.invalidateDisplay($0) }
+        parse.onCorrection = { [weak self] correction in
+            self?.follow(correction, covering: 0)
+            self?.finishEdit()
+        }
+    }
+
+    private func observeEnvironment() {
+        let center = NotificationCenter.default
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        observers = [
+            center.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: scrollView.contentView, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.onScroll?()
+                    self?.embeds.viewDidMove()
+                    self?.releaser.releaseIfNeeded()
+                }
+            },
+            center.addObserver(
+                forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.viewDidResize() }
+            },
+        ]
+        // A sidebar over the scroll view takes room from the page, and the find bar moves what is at
+        // the top, without changing the frame.
+        scrollView.coverDidChange = { [weak self] in self?.viewDidResize() }
+    }
+
+    private func viewDidResize() {
+        viewport.keepPlaceThroughReflow { fitToWidth() }
+    }
+
+    private func applyTheme() {
+        let theme = styler.theme
+        textView.backgroundColor = theme.page
+        scrollView.backgroundColor = theme.page
+        textView.insertionPointColor = theme.caret
+        textView.selectedTextAttributes = [.backgroundColor: theme.selection]
+        textView.typingAttributes = theme.body.attributes
+    }
+
+    private func applyModeSettings() {
+        let isEditable = mode != .read
+        // A find bar goes on offering Replace once the text can no longer be edited, until it is reopened.
+        let reopensFindBar = !isEditable && textView.isEditable && scrollView.isFindBarVisible
+        if reopensFindBar { performFind(.hideFindInterface) }
+        textView.isEditable = isEditable
+        if reopensFindBar { performFind(.showFindInterface) }
+        fitToWidth()
+    }
+
+    /// Code, tables and pictures reach past the column only where there is room for all of it, as
+    /// where the column is on the page is part of how each line is rendered.
+    private func fitToWidth() {
+        let outset = updateInsets()
+        guard outset != styler.outset else { return }
+        styler.outset = outset
+        invalidateDisplay()
+    }
+
+    /// Returns how far the column of text is from the sides of the page.
+    private func updateInsets() -> CGFloat {
+        let page = PageLayout(width: viewport.openRect.width, measures: styler.theme.measures, isSource: mode == .source)
+        if textView.textContainerInset != page.inset {
+            textView.textContainerInset = page.inset
+        }
+        return page.outset
+    }
+
+    /// Checks or unchecks the task whose checkbox is at `point`, if one is and the text can be edited.
+    private func toggleCheckbox(at point: CGPoint) -> Bool {
+        let point = CGPoint(x: point.x - textView.textContainerOrigin.x, y: point.y - textView.textContainerOrigin.y)
+        guard mode == .live, let contentStorage = textView.textContentStorage,
+              let fragment = textView.textLayoutManager?.textLayoutFragment(for: CGPoint(x: 0, y: point.y)),
+              let checkbox = (fragment as? DecoratedLayoutFragment)?.checkbox(at: point)
+        else { return false }
+        let line = contentStorage.offset(of: fragment.rangeInElement.location)
+        let mark = NSRange(location: line + checkbox.tickLocation, length: 1)
+        let replacement = checkbox.isChecked ? " " : "x"
+        textView.breakUndoCoalescing()
+        guard textView.shouldChangeText(in: mark, replacementString: replacement) else { return true }
+        textView.textStorage?.replaceCharacters(in: mark, with: replacement)
+        textView.didChangeText()
+        return true
+    }
+
+    // MARK: Display
+
+    /// Reveals what the mode and the selection call for, and returns what has to be drawn again for that.
+    @discardableResult
+    private func moveReveal() -> [NSRange] {
+        guard let storage = textView.textStorage else { return [] }
+        let selection = mode == .live ? textView.selectedRange() : nil
+        return reveal.move(to: selection, in: storage.mutableString, parsedAs: document)
+    }
+
+    private func updateReveal() {
+        let changed = moveReveal()
+        guard !changed.isEmpty else { return }
+        viewport.keepPlace {
+            for range in changed {
+                invalidateDisplay(range)
+            }
+        }
+    }
+
+    private func invalidateDisplay() {
+        invalidateDisplay(NSRange(location: 0, length: textView.textStorage?.length ?? 0))
+    }
+
+    /// Makes TextKit ask again for the lines in `range`, without changing the text.
+    private func invalidateDisplay(_ range: NSRange) {
+        guard let storage = textView.textStorage else { return }
+        let clamped = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
+        guard clamped.length > 0 else { return }
+        // Reporting an attribute edit is what makes the content storage drop its cached lines;
+        // invalidating layout alone redraws the old ones.
+        textView.textContentStorage?.performEditingTransaction {
+            storage.edited(.editedAttributes, range: clamped, changeInLength: 0)
+        }
+        textView.needsLayout = true
+        textView.needsDisplay = true
+    }
+
+    private func estimateLines(in range: NSRange) -> [LineHeights.Line] {
+        guard let text = textView.textStorage?.mutableString, let container = textView.textContainer else { return [] }
+        return styler.estimatedLines(in: range, of: text, parsedAs: document, mode: mode, width: container.size.width)
+    }
+
+    private func finishEdit() {
+        guard hasUnfinishedEdit else { return }
+        hasUnfinishedEdit = false
+        viewport.keepPlace {
+            if let range = pendingInvalidation {
+                pendingInvalidation = nil
+                invalidateDisplay(range)
+            }
+            updateReveal()
+        }
+    }
+}
+
+// MARK: - TextKit
+
+extension MarkdownPane: @preconcurrency NSTextContentStorageDelegate {
+    func textContentStorage(_ textContentStorage: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+        guard let storage = textContentStorage.textStorage else { return nil }
+        releaser.lineWasBuilt()
+        return styler.paragraph(for: range, of: storage.mutableString, parsedAs: document, mode: mode, reveal: reveal)
+    }
+}
+
+extension MarkdownPane: @preconcurrency NSTextLayoutManagerDelegate {
+    func textLayoutManager(
+        _ textLayoutManager: NSTextLayoutManager,
+        textLayoutFragmentFor location: any NSTextLocation,
+        in textElement: NSTextElement
+    ) -> NSTextLayoutFragment {
+        styler.layoutFragment(for: textElement)
+    }
+}
+
+extension MarkdownPane: @preconcurrency NSTextStorageDelegate {
+    func textStorage(
+        _ textStorage: NSTextStorage,
+        didProcessEditing editedMask: NSTextStorageEditActions,
+        range editedRange: NSRange,
+        changeInLength delta: Int
+    ) {
+        guard editedMask.contains(.editedCharacters) else { return }
+        let replaced = NSRange(location: editedRange.location, length: editedRange.length - delta)
+        let change = TextChange(range: replaced, newLength: editedRange.length)
+        viewport.textDidChange(change)
+        let restyled = styler.textDidChange(change, in: textStorage.mutableString)
+        guard !isApplyingExternalChange else { return }
+        reveal.textDidChange(change)
+
+        let edit = TextEdit(range: replaced, replacement: textStorage.mutableString.substring(with: editedRange))
+        if mode == .live {
+            follow(parse.follow(change), covering: 1)
+        } else {
+            parse.markOutdated()
+            if let restyled {
+                // All the way down, as TextKit keeps lines that it built for what was in view before.
+                invalidateWhenEditIsFinished(NSRange(location: restyled, length: textStorage.length - restyled))
+            }
+        }
+
+        hasUnfinishedEdit = true
+        onEdit?(edit)
+        // `textDidChange` normally finishes the edit; this covers changes that never report one.
+        DispatchQueue.main.async { [weak self] in
+            self?.finishEdit()
+        }
+    }
+}
+
+extension MarkdownPane: NSTextViewDelegate {
+    func undoManager(for view: NSTextView) -> UndoManager? { history }
+
+    func textDidChange(_ notification: Notification) {
+        finishEdit()
+    }
+
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !hasUnfinishedEdit else { return }
+        updateReveal()
+    }
+}

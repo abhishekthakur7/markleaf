@@ -1,0 +1,76 @@
+import Foundation
+import MarkdownCore
+
+/// Keeps a preview in step with the source it mirrors.
+///
+/// A change with far-reaching effect makes a very large document take too long to parse for that
+/// to run on every keystroke, so edits are collected and replayed onto the preview together with a
+/// reparse made in the background.
+@MainActor
+final class PreviewSynchronizer {
+    private static let delay: Duration = .milliseconds(150)
+
+    let preview: MarkdownPane
+    private let source: MarkdownPane
+    private var pending: [TextEdit] = []
+    /// Set for as long as there are edits that the preview lacks. Only `drain` clears it, without
+    /// suspending after it finds none left.
+    private var worker: Task<Void, Never>?
+    private var latest: ParsedDocument
+    private let scrollSync = OncePerTurn()
+
+    /// Makes `preview`, which shows what `source` does now and has its embeds until `finish`. The
+    /// caller puts it on screen.
+    init(source: MarkdownPane, style: DocumentStyle) {
+        self.source = source
+        preview = MarkdownPane(mode: .read, style: style, history: source.history, youTube: source.youTube)
+        preview.setContent(takingOver: source)
+        latest = preview.document
+    }
+
+    func record(_ edit: TextEdit) {
+        pending.append(edit)
+        guard worker == nil else { return }
+        worker = Task { [weak self] in
+            try? await Task.sleep(for: Self.delay)
+            await self?.drain()
+        }
+    }
+
+    func syncScroll() {
+        scrollSync.schedule { [weak self] in
+            guard let self else { return }
+            preview.scrollToCharacter(source.currentTopLineOffset)
+        }
+    }
+
+    /// Brings the preview fully up to date, hands the embeds back to the source and returns the parse
+    /// of the current text.
+    func finish() async -> ParsedDocument {
+        // An edit made after a worker ends and before this resumes starts another one.
+        while let worker {
+            worker.cancel()
+            await worker.value
+        }
+        source.takeEmbeds(from: preview)
+        return latest
+    }
+
+    private func drain() async {
+        while !pending.isEmpty {
+            let edits = pending
+            pending = []
+            let change = edits.dropFirst().reduce(edits[0].change) { $0.followed(by: $1.change) }
+            let reparse = await Self.reparse(latest, after: change, in: source.text)
+            preview.apply(edits, reparse: reparse)
+            latest = reparse.document
+        }
+        worker = nil
+    }
+
+    private static func reparse(_ document: ParsedDocument, after change: TextChange, in text: String) async -> Reparse {
+        await Task.detached(priority: .userInitiated) {
+            MarkdownParser.reparse(document, after: change, in: text as NSString)
+        }.value
+    }
+}

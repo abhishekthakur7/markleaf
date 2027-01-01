@@ -1,0 +1,166 @@
+import AppKit
+@testable import MarkdownEditor
+import Testing
+
+private let longText = unevenDocument(sections: 200)
+
+/// A window's toolbar, and its sidebar, lie over a scroll view that runs under them.
+private let toolbarHeight: CGFloat = 52
+private let sidebarWidth: CGFloat = 250
+
+@MainActor
+@Suite struct ContentInsetTests {
+    /// Where a line is, how wide the text is, and what the scroll bar and the outline say.
+    private struct Sight {
+        var line: CGPoint
+        var textWidth: CGFloat
+        var currentItem: Int?
+        var knobProportion: CGFloat
+    }
+
+    /// On opening, and after going to a heading.
+    private func sights(of document: DocumentProbe) async throws -> [Sight] {
+        var sights: [Sight] = []
+        func look(at offset: Int) async throws {
+            try await document.settle()
+            sights.append(Sight(
+                line: try #require(document.position(ofLineAt: offset)),
+                textWidth: try #require(document.textWidth),
+                currentItem: document.controller.outline.currentItemID,
+                knobProportion: try #require(document.scrollKnobProportion)
+            ))
+        }
+        try await look(at: 0)
+        let item = document.controller.outline.items[100]
+        document.controller.scroll(to: item)
+        try await look(at: item.location)
+        return sights
+    }
+
+    @Test func aCoveredViewShowsWhatAViewOfTheUncoveredSizeWould() async throws {
+        let bare = await openDocument(longText, width: 900, height: 600)
+        let under = await openDocument(longText, width: 900 + sidebarWidth, height: 600 + toolbarHeight) {
+            $0.cover(top: toolbarHeight, left: sidebarWidth)
+        }
+
+        for (expected, seen) in zip(try await sights(of: bare), try await sights(of: under)) {
+            #expect(abs(seen.line.x - sidebarWidth - expected.line.x) < 1)
+            #expect(abs(seen.line.y - toolbarHeight - expected.line.y) < 1)
+            #expect(abs(seen.textWidth - expected.textWidth) < 1)
+            #expect(seen.currentItem == expected.currentItem)
+            #expect(abs(seen.knobProportion - expected.knobProportion) < 0.001)
+        }
+    }
+
+    @Test func theScrollBarsOfBothPanesStartBelowAFadedTop() async throws {
+        let document = await openDocument(longText, mode: .source) {
+            $0.cover(top: toolbarHeight, left: 0)
+            $0.controller.topFadeHeight = 22
+        }
+        let preview = try #require(document.controller.preview)
+        for pane in [document.controller.primary, preview] {
+            pane.scrollView.scrollerStyle = .legacy
+            let scroller = try #require(pane.scrollView.verticalScroller)
+            #expect(scroller.frame.minY == pane.scrollView.contentInsets.top + 22)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func aHeadingGoneToIsBelowTheFadeUnderWhateverCoversTheTop(findBarIsOpen: Bool) async throws {
+        let document = await openDocument(longText) {
+            $0.cover(top: toolbarHeight, left: 0)
+            $0.useScrollBarThatTakesRoom()
+        }
+        let scrollView = document.controller.primary.scrollView
+        var covered = toolbarHeight
+        if findBarIsOpen {
+            let showFind = NSMenuItem()
+            showFind.tag = NSTextFinder.Action.showFindInterface.rawValue
+            document.controller.primary.textView.performTextFinderAction(showFind)
+            covered = try #require(scrollView.findBarView).frame.maxY
+        }
+        document.scrollToCharacter(0)
+        try await document.settle()
+        let start = try #require(document.position(ofLineAt: 0))
+
+        document.controller.topFadeHeight = 22
+        document.scrollToCharacter(0)
+        try await document.settle()
+        #expect(document.position(ofLineAt: 0) == start)
+        #expect(scrollView.verticalScroller?.frame.minY == covered + 22)
+        #expect(scrollView.fade.frame.maxY == covered + 22)
+        if let findBar = scrollView.findBarView, findBarIsOpen {
+            let order = scrollView.subviews
+            #expect(try #require(order.firstIndex(of: scrollView.fade)) < #require(order.firstIndex(of: findBar)))
+        }
+
+        let item = document.controller.outline.items[100]
+        document.controller.scroll(to: item)
+        try await document.settle()
+        #expect(abs(try #require(document.position(ofLineAt: item.location)).y - covered - 22) < 1)
+        #expect(document.topCharacterOffset == item.location)
+        #expect(document.controller.outline.currentItemID == item.id)
+    }
+
+    /// At the start of the document, and part way down it.
+    @Test(arguments: [0, 100])
+    func theFindBarComingOrGoingKeepsTheLineAtTheTopBelowIt(section: Int) async throws {
+        let document = await openDocument(longText) {
+            $0.cover(top: toolbarHeight, left: 0)
+            $0.controller.topFadeHeight = 22
+        }
+        let scrollView = document.controller.primary.scrollView
+        let place = section == 0 ? 0 : document.controller.outline.items[section].location
+        document.scrollToCharacter(place)
+
+        /// How far below what covers the top the line is.
+        func drop() async throws -> CGFloat {
+            try await document.settle()
+            let covered = max(toolbarHeight, scrollView.isFindBarVisible ? scrollView.findBarView?.frame.maxY ?? 0 : 0)
+            return try #require(document.position(ofLineAt: place)).y - covered
+        }
+        let before = try await drop()
+        document.controller.performFind(.showFindInterface)
+        #expect(scrollView.isFindBarVisible)
+        #expect(abs(try await drop() - before) < 1)
+        document.controller.performFind(.hideFindInterface)
+        #expect(!scrollView.isFindBarVisible)
+        #expect(abs(try await drop() - before) < 1)
+    }
+
+    /// As find does with a match, and the text view with the caret.
+    @Test func whatIsScrolledIntoViewComesOutOfTheFade() async throws {
+        let document = await openDocument(longText) {
+            $0.cover(top: toolbarHeight, left: 0)
+            $0.controller.topFadeHeight = 22
+        }
+        let textView = document.controller.primary.textView
+        let item = document.controller.outline.items[100]
+        document.scrollToCharacter(item.location)
+        document.scroll(toY: document.scrollOffset + 15)
+        try await document.settle()
+
+        textView.scrollRangeToVisible(NSRange(location: item.location, length: 4))
+        try await document.settle()
+        // The text itself starts a little below the top of a heading's line.
+        #expect(abs(try #require(document.position(ofLineAt: item.location)).y - toolbarHeight - 22) < 2)
+
+        // A selection that starts far above the view is not traded for its start.
+        let first = document.controller.outline.items[90].location
+        textView.scrollRangeToVisible(NSRange(location: first, length: item.location + 100 - first))
+        try await document.settle()
+        let y = try #require(document.position(ofLineAt: item.location)).y
+        #expect(y > toolbarHeight && y < toolbarHeight + document.viewportHeight)
+    }
+
+    @Test func theColumnKeepsItsWidthWhenTheScrollBarTakesRoom() async throws {
+        let document = await openDocument(longText)
+        let width = try #require(document.textWidth)
+        let room = document.viewportWidth
+
+        document.useScrollBarThatTakesRoom()
+        try await document.settle()
+        #expect(document.viewportWidth < room)
+        #expect(document.textWidth == width)
+    }
+}

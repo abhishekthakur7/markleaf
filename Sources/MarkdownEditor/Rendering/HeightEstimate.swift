@@ -1,0 +1,77 @@
+import AppKit
+import MarkdownCore
+
+/// Guesses how tall a line will be without rendering or laying it out. Over a whole document the
+/// guesses add up to within a few percent of the real height.
+@MainActor
+struct HeightEstimate {
+    private let theme: Theme
+    private let embeds: EmbedStore
+    private let source: TextHeightEstimate
+    private let body: TextHeightEstimate
+    private let quote: TextHeightEstimate
+    private let code: TextHeightEstimate
+    private let headings: [TextHeightEstimate]
+
+    init(theme: Theme, embeds: EmbedStore) {
+        self.theme = theme
+        self.embeds = embeds
+        source = TextHeightEstimate(theme.source)
+        body = TextHeightEstimate(theme.body)
+        quote = TextHeightEstimate(theme.text(of: .paragraph, isQuoted: true))
+        code = TextHeightEstimate(theme.code)
+        headings = theme.headings.map(TextHeightEstimate.init)
+    }
+
+    /// The lines in `range`, which has to begin and end where lines do, with their estimated heights.
+    /// `width` is that of the page and `outset` how far the column of text is from its sides.
+    func lines(
+        in range: NSRange, of text: NSString, shownAs mode: EditorMode, parsedAs document: ParsedDocument,
+        width: CGFloat, outset: CGFloat
+    ) -> [LineHeights.Line] {
+        var place = LinePlace(range: NSRange(location: range.location, length: 0), in: document)
+        return text.lines(in: range).map { line in
+            // The last line fragment includes the empty line after a line end that ends the text.
+            guard line.length > 0 else { return LineHeights.Line(length: 0, height: 0) }
+            if mode == .source {
+                return LineHeights.Line(length: line.length, height: source.height(of: line.length, in: width))
+            }
+            place = place.moved(to: line)
+            return LineHeights.Line(length: line.length, height: height(ofRenderedLineAt: place, width: width, outset: outset))
+        }
+    }
+
+    private func height(ofRenderedLineAt place: LinePlace, width: CGFloat, outset: CGFloat) -> CGFloat {
+        let line = place.range
+        guard let block = place.block else {
+            // Without a look at the text, a line this short is taken to be blank or the marker of a quote.
+            return line.length <= 4 ? place.blankHeight(in: theme) : body.height(of: line.length, in: width - 2 * outset)
+        }
+        return place.space(in: theme) + height(of: line, in: block, at: place, width: width, outset: outset)
+    }
+
+    private func height(of line: NSRange, in block: Block, at place: LinePlace, width: CGFloat, outset: CGFloat) -> CGFloat {
+        if let height = embeds.estimatedHeight(of: block, beginsBlock: place.beginsBlock, in: theme, pageWidth: width) {
+            return height
+        }
+        let nesting = Nesting(of: block, in: theme, outset: outset)
+        let column = width - 2 * outset - nesting.indent
+        switch block.kind {
+        case .paragraph:
+            let hidden = nesting.hiddenSyntax.reduce(0) { $0 + $1.length }
+            let visible = line.length * (block.range.length - hidden) / max(block.range.length, 1)
+            return (block.quoteDepth > 0 ? quote : body).height(of: visible, in: column)
+        case .heading(let level):
+            return headings[headingLevel: level].height(of: line.length, in: column)
+        case .codeBlock(let content):
+            let padding = theme.codeBox.padding
+            guard NSLocationInRange(line.location, content.contentRange) else { return padding.height }
+            let margins = nesting.boxMargins
+            return code.height(of: line.length, in: width - margins.leading - margins.trailing - 2 * padding.width)
+        case .thematicBreak:
+            return theme.ruleHeight
+        case .table, .media, .html:
+            return code.height(of: line.length, in: column)
+        }
+    }
+}

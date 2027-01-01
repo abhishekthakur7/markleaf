@@ -1,0 +1,42 @@
+name: Homebrew
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: homebrew
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: abhishekthakur7/homebrew-tap
+          # A deploy key of the tap, because this repository's own token cannot write to another one.
+          ssh-key: ${{ secrets.HOMEBREW_TAP_KEY }}
+
+      - name: Point the cask at the newest release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Without that disk image nothing is read, and the test below reports it.
+          read -r version sum < <(gh release view --repo "$GITHUB_REPOSITORY" --json tagName,assets \
+            --jq '(.tagName | ltrimstr("v")) as $version | .assets[] | select(.name == "markleaf-\($version).dmg")
+              | "\($version) \(.digest | ltrimstr("sha256:"))"') || true
+          if [[ ! "$version" =~ ^[0-9.]+$ || ! "$sum" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::The newest release has no disk image with a version and checksum to use: '$version' '$sum'"
+            exit 1
+          fi
+          sed -i -E "s/^  version \".*\"/  version \"$version\"/; s/^  sha256 \".*\"/  sha256 \"$sum\"/" Casks/markleaf.rb
+          if git diff --quiet; then
+            echo "The cask is already at $version."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --all --message "Update MarkLeaf to $version"
+          git push

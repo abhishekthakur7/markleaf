@@ -1,0 +1,18 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # The Release workflow runs this before it builds.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: Scripts/check.sh

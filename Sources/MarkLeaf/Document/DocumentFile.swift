@@ -1,0 +1,132 @@
+import CryptoKit
+import Foundation
+
+/// A text file, and what was in it when it was last read or written here.
+struct DocumentFile: Equatable, Sendable {
+    /// What a save overrides only if the reader agrees to it.
+    struct Hazards: OptionSet, Sendable {
+        let rawValue: Int
+        static let changedOutside = Self(rawValue: 1 << 0)
+        static let readOnly = Self(rawValue: 1 << 1)
+    }
+
+    let url: URL
+    private var digest: SHA256.Digest
+
+    var name: String { url.lastPathComponent }
+
+    static func read(_ url: URL) throws -> (file: Self, text: String) {
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) else {
+            throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [
+                NSURLErrorKey: url,
+                NSStringEncodingErrorKey: String.Encoding.utf8.rawValue,
+            ])
+        }
+        return (Self(url: url, digest: SHA256.hash(data: data)), text)
+    }
+
+    /// None where the save is refused whatever the reader agreed to.
+    var hazards: Hazards {
+        guard let target = try? Self.followingLinks(from: url), refusal(toWrite: target) == nil else { return [] }
+        var hazards: Hazards = isChangedOutside ? .changedOutside : []
+        if Self.isDenied(target) { hazards.insert(.readOnly) }
+        return hazards
+    }
+
+    /// Whether something else has put other contents there since. A file that is gone has none.
+    private var isChangedOutside: Bool {
+        (try? Data(contentsOf: url)).map { SHA256.hash(data: $0) != digest } ?? false
+    }
+
+    /// Never leaves a partly written file. Saving over outside changes is for the caller to settle
+    /// first; a read-only file is written only if `accepted` says so, and stays read-only.
+    mutating func write(_ text: String, accepting accepted: Hazards = []) throws {
+        let target = try Self.followingLinks(from: url)
+        if let refusal = refusal(toWrite: target) { throw refusal }
+        if FileManager.default.fileExists(atPath: target.path) {
+            try Self.replace(target, with: text, evenIfReadOnly: accepted.contains(.readOnly))
+        } else {
+            try text.write(to: target, atomically: true, encoding: .utf8)
+        }
+        digest = SHA256.hash(data: Data(text.utf8))
+    }
+
+    private func refusal(toWrite target: URL) -> CocoaError? {
+        let locks = UInt32(UF_IMMUTABLE | SF_IMMUTABLE | UF_APPEND | SF_APPEND)
+        let status = Self.status(of: target)
+        if let status, status.st_flags & locks != 0 {
+            return CocoaError(.fileWriteNoPermission, userInfo: [
+                NSURLErrorKey: target,
+                NSLocalizedDescriptionKey: "The file “\(name)” is locked. Unlock it in the Finder to save your changes.",
+            ])
+        }
+        // Permissions can be lifted only by their owner.
+        if Self.isDenied(target.deletingLastPathComponent()) || Self.isDenied(target) && status?.st_uid != getuid() {
+            return CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
+        }
+        // What cannot be read may hold someone else's changes, or be a folder put in the file's place.
+        if status != nil, (try? Data(contentsOf: target, options: .mappedIfSafe)) == nil {
+            return CocoaError(.fileWriteNoPermission, userInfo: [
+                NSURLErrorKey: target,
+                NSLocalizedDescriptionKey: "The file “\(name)” can’t be read, so it can’t be checked for changes made by another application. Make it readable to save your changes.",
+            ])
+        }
+        return nil
+    }
+
+    /// The new contents are written aside and swapped in, taking over the old file's extended
+    /// attributes, creation date, permissions, access list and the flags its owner can set.
+    private static func replace(_ target: URL, with text: String, evenIfReadOnly: Bool) throws {
+        let isReadOnly = isDenied(target)
+        guard !isReadOnly || evenIfReadOnly else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
+        }
+        let files = FileManager.default
+        let folder = try files.url(
+            for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: target, create: true
+        )
+        defer { try? files.removeItem(at: folder) }
+        let replacement = folder.appendingPathComponent(target.lastPathComponent)
+        try text.write(to: replacement, atomically: true, encoding: .utf8)
+        // A read-only file cannot be replaced, so it is writable for as long as that takes.
+        let mode = isReadOnly ? status(of: target).map { $0.st_mode & ~S_IFMT } : nil
+        if let mode, chmod(target.path, mode | S_IWUSR) != 0 {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
+        }
+        defer { _ = mode.map { chmod(target.path, $0) } }
+        // The swap drops these. The locking flags never get this far, and the rest are the system's.
+        let flags = (status(of: target)?.st_flags ?? 0) & UInt32(UF_HIDDEN | UF_NODUMP)
+        _ = try files.replaceItemAt(target, withItemAt: replacement)
+        if flags != 0, let new = status(of: target) {
+            _ = chflags(target.path, new.st_flags | flags)
+        }
+    }
+
+    private static func status(of url: URL) -> stat? {
+        var status = stat()
+        return stat(url.path, &status) == 0 ? status : nil
+    }
+
+    /// Whether permissions forbid writing. A locked file and a read-only volume answer otherwise.
+    private static func isDenied(_ url: URL) -> Bool {
+        access(url.path, W_OK) != 0 && errno == EACCES
+    }
+
+    /// A safe save replaces whatever is at its path, a symbolic link included, so it has to be
+    /// given the file the links lead to, which need not exist. `..` is left for the file system to
+    /// resolve, since taking it out of the text goes wrong after a linked folder.
+    private static func followingLinks(from url: URL) throws -> URL {
+        var path = url.path
+        for _ in 0..<MAXSYMLINKS {
+            guard let next = try? FileManager.default.destinationOfSymbolicLink(atPath: path) else {
+                return URL(fileURLWithPath: path)
+            }
+            path = next.hasPrefix("/") ? next : (path as NSString).deletingLastPathComponent + "/" + next
+        }
+        throw CocoaError(.fileWriteUnknown, userInfo: [
+            NSURLErrorKey: url,
+            NSUnderlyingErrorKey: POSIXError(.ELOOP),
+        ])
+    }
+}
