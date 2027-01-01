@@ -35,7 +35,7 @@ undo() {
     if [[ "$(git rev-parse --quiet --verify "refs/tags/$tag^{commit}")" == "$(git rev-parse HEAD)" ]]; then
         git tag --delete "$tag" >/dev/null
     fi
-    if [[ "$(git log -1 --format=%P:%s)" == "$before:Release $version" ]]; then git reset --quiet --keep "$before"; fi
+    if [[ "$(git log -1 --format=%P:%s)" == "$before:chore: release $version" ]]; then git reset --quiet --keep "$before"; fi
     print -u2 "The release did not finish, so its version, commit and tag are undone here. Run this again to retry."
     print -u2 "If the push reached origin all the same, $tag is released: run git pull instead."
 }
@@ -45,7 +45,7 @@ trap 'exit 1' INT TERM HUP
 plutil -replace CFBundleShortVersionString -string "$version" Support/Info.plist
 plutil -replace CFBundleVersion -string "$version" Support/Info.plist
 # Nothing changes when the app already carries this version.
-git diff --quiet Support/Info.plist || git commit --quiet --message "Release $version" Support/Info.plist
+git diff --quiet Support/Info.plist || git commit --quiet --message "chore: release $version" Support/Info.plist
 git tag "$tag"
 git push --atomic origin main "$tag"
 trap - EXIT INT TERM HUP
