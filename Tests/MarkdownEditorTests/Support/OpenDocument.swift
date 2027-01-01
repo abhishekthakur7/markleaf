@@ -18,7 +18,9 @@ func openDocument(
     if let style {
         controller.style = style
     }
-    let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+    // Without a title bar: while a titled window is resized its views can be taller than it for a moment,
+    // and a scroll view then counts itself as under the title bar and makes room for it.
+    let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
     if let appearance {
         window.appearance = NSAppearance(named: appearance)
     }

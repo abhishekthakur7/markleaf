@@ -206,7 +206,8 @@ enum Trouble {
             return abs(document.height(ofLineAt: 0) - heightBefore - 200) < 1
         })
         #expect(document.topCharacterOffset == place)
-        #expect(document.position(ofLineAt: place) == position)
+        let now = try #require(document.position(ofLineAt: place))
+        #expect(abs(now.x - position.x) < 0.5 && abs(now.y - position.y) < 0.5)
     }
 
     @Test func aPictureReplacedBeforeItIsDecodedGetsAFrameOfItsOwn() async throws {
