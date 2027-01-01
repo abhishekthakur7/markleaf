@@ -135,6 +135,34 @@ extension DocumentProbe {
         #expect(try position(of: "omega").y == position(of: "\t\t\t").y)
     }
 
+    @Test func aTabAfterAHeadingsMarkerDoesNotMoveItsTitle() async throws {
+        let text = "#\tTabbed\n\n# Spaced"
+        let document = await openDocument(text)
+        let tabbed = try #require(document.position(ofCharacterAt: offset(of: "Tabbed", in: text)))
+        let spaced = try #require(document.position(ofCharacterAt: offset(of: "Spaced", in: text)))
+        #expect(abs(tabbed.x - spaced.x) < 0.1)
+    }
+
+    /// The empty line of the quote is redrawn with it, so it is the line after that one which tells.
+    @Test func theGapBelowABlockFollowsItWhenItIsOnlyCorrectedLater() async {
+        // An edit this near a definition calls for parsing the whole text, which at this length is done
+        // in the background.
+        let rest = ">\n\nText\n\n[a]: url\n\n" + String(repeating: String(repeating: "Some words. ", count: 1000) + "\n\n", count: 10)
+        let typed = await openDocument("> Title\n" + rest, mode: .live)
+        typed.placeCaret(at: 2)
+        typed.type("# ")
+        #expect(!typed.isSettled)
+        #expect(await waitUntil { typed.isSettled })
+        let opened = await openDocument("> # Title\n" + rest, mode: .live)
+        let text = typed.controller.text
+        for document in [typed, opened] {
+            document.placeCaret(at: offset(of: "Text", in: text))
+            document.renderNow()
+        }
+        let blank = offset(of: "\nText", in: text)
+        #expect(typed.height(ofLineAt: blank) == opened.height(ofLineAt: blank))
+    }
+
     @Test(arguments: DocumentStyle.Design.allCases)
     func theDocumentFollowsTheAppearanceOfItsWindow(design: DocumentStyle.Design) async throws {
         let changed = await openDocument(Self.textWithFigure, style: style(design), appearance: .aqua, width: 1000)

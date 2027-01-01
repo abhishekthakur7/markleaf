@@ -119,12 +119,9 @@ struct LinePlace {
         }
         var below: (block: Block, shared: Int)?
         if index < blocks.count {
-            var shared = quoteMarkers(onLineAt: range.location)
-            var start = range.upperBound
-            while shared > 0, start < blocks[index].range.location {
-                shared = min(shared, quoteMarkers(onLineAt: start))
-                start = text.paragraphRange(for: NSRange(location: start, length: 0)).upperBound
-            }
+            let shared = quotes(
+                quoteMarkers(onLineAt: range.location), goingOnFrom: range.upperBound, to: blocks[index].range.location
+            )
             below = (blocks[index], min(shared, blocks[index].quotesBegunAbove))
         }
         let found = (below?.shared ?? 0) > (above?.shared ?? 0) ? below : above
@@ -166,7 +163,29 @@ struct LinePlace {
     /// The distance between the block before the line and the one at or after it.
     private func gap(in theme: Theme) -> CGFloat {
         let underTitle: BlockSpacing.UnderTitle? = isUnderTitle(index) ? .next : isUnderTitle(index - 1) ? .previous : nil
-        return theme.gap(after: blocks[index - 1], before: blocks[index], underTitle: underTitle)
+        return theme.gap(
+            after: blocks[index - 1], before: blocks[index], quotesShared: quotesSharedAcrossGap, underTitle: underTitle
+        )
+    }
+
+    /// How many quotes, outermost first, go on from the block before the line to the one at or after it.
+    private var quotesSharedAcrossGap: Int {
+        quotes(
+            blocks[index].quotesShared(withPrevious: blocks[index - 1]),
+            goingOnFrom: blocks[index - 1].range.upperBound, to: blocks[index].range.location
+        )
+    }
+
+    /// How many of `count` quotes, outermost first, go on through the lines from `start` up to `end`. A
+    /// line with fewer markers ends the rest.
+    private func quotes(_ count: Int, goingOnFrom start: Int, to end: Int) -> Int {
+        var count = count
+        var start = start
+        while count > 0, start < end {
+            count = min(count, quoteMarkers(onLineAt: start))
+            start = text.paragraphRange(for: NSRange(location: start, length: 0)).upperBound
+        }
+        return count
     }
 
     /// The height of the line if it is a blank one: the first after a block makes up the whole
@@ -175,7 +194,7 @@ struct LinePlace {
     func blankHeight(in theme: Theme) -> CGFloat {
         guard index > 0, index < blocks.count else { return theme.paragraphGap }
         let end = blocks[index - 1].range.upperBound
-        let shared = blocks[index].quotesShared(withPrevious: blocks[index - 1])
+        let shared = quotesSharedAcrossGap
         guard quoteMarkers(onLineAt: range.location) <= shared else { return theme.paragraphGap }
         var start = range.location
         while start > end {
@@ -201,9 +220,13 @@ extension ParsedDocument {
                 start = min(start, text.paragraphRange(for: last).location)
             }
         }
-        let last = LinePlace(range: NSRange(location: end, length: 0), of: text, parsedAs: self)
-        if last.beginsBlock, last.previousBlock?.range.upperBound == end {
-            end += 1
+        // Any line up to the next block may make up the gap to it, and that block's first does where no
+        // line is between.
+        let next = firstBlockIndex(endingAfter: end)
+        if next == blocks.count {
+            end = text.length
+        } else if blocks[next].range.location >= end {
+            end = blocks[next].range.location + 1
         }
         // What is before a block near the start decides whether it is the line under the title.
         for block in blocks.prefix(4) where block.isEmphasised && block.range.upperBound >= start {

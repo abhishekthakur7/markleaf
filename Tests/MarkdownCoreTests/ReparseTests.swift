@@ -131,6 +131,17 @@ private func replacing(_ target: String, with replacement: String, in source: St
     ("typing in a cell of a table below a sentence", ledTable, replacing("| 1 |", with: "| 10 |", in: ledTable)),
     ("joining a sentence to the table below it", ledTable, replacing("Results:\n", with: "Results:", in: ledTable)),
     ("typing after a table whose header would start a list on its own", ledTable, replacing("After", with: "After that", in: ledTable)),
+    ("a byte order mark where the parse restarts", "# A\n\n\u{FEFF}# B\n\ntext\n", "# A\n\n\u{FEFF}# B\n\ntexts\n"),
+    (
+        "a byte order mark at the start, with a definition past the window",
+        "\u{FEFF}# A\n\ntext\n\none\n\ntwo\n\nthree\n\n[r]: /u\n",
+        "\u{FEFF}# A\n\ntexts\n\none\n\ntwo\n\nthree\n\n[r]: /u\n"
+    ),
+    (
+        "a byte order mark ahead of a definition at the start",
+        "\u{FEFF}[r]: /u\ntext\n\none\n\ntwo\n\nthree\n\n[r]\n",
+        "\u{FEFF}[r]: /u\ntext\n\none\n\ntwo\n\nthree\n\n[r] x\n"
+    ),
     ("text outside ASCII", "héllo 🌍\n\n漢字 text\n\nend\n", "héllo 🌍\n\n漢字 *text*\n\nend\n"),
 ])
 func reparsingGivesWhatParsingAfreshGives(_: String, old: String, new: String) {

@@ -30,8 +30,9 @@ struct InlinePositions {
         lastLine = blockLines.upperBound
         reportedFirstLine = start.line
         firstColumn = start.column
-        let firstBounds = lines.utf8Range(ofLine: firstLine)
-        let firstStart = min(firstBounds.lowerBound + max(start.column - 1, 0), firstBounds.upperBound)
+        let firstStart = min(
+            lines.utf8Offset(line: firstLine + 1, column: start.column), lines.utf8Range(ofLine: firstLine).upperBound
+        )
         contents = [BlockContainers.LineContent(textStart: firstStart)]
             + blockLines.dropFirst().map(containers.content(ofLine:))
         countedLines = [firstLine]

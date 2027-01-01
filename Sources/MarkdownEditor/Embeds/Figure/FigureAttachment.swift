@@ -151,7 +151,7 @@ class FigureAttachment: EmbedAttachment {
         var size = isMissing
             ? CGSize(width: width, height: 5 * theme.body.lineHeight)
             : pictureSize(fitting: width)
-        size.height = size.height.rounded()
+        size.height = max(size.height.rounded(), 1)
         func frame(_ size: CGSize, y: CGFloat) -> CGRect {
             let x = theme.figure.alignment == .center ? ((width - size.width) / 2).rounded() : 0
             return CGRect(origin: CGPoint(x: x, y: y), size: size)

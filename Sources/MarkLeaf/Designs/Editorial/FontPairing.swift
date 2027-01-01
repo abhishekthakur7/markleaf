@@ -7,9 +7,13 @@ struct FontPairing: Identifiable {
     /// `nil` sets headings in the body face.
     var heading: FontFace?
     let body: FontFace
-    var headingWeight: NSFont.Weight = .regular
 
     var id: String { name }
+
+    func headingFont(ofSize size: CGFloat) -> NSFont {
+        let face = heading ?? body
+        return face.font(ofSize: size, weight: face.editorialHeadingWeight)
+    }
 
     var faceNames: String {
         [heading, body].compactMap { $0?.displayName }.joined(separator: ", ")
@@ -33,7 +37,7 @@ struct FontPairing: Identifiable {
         FontPairing(name: "Quarterly", body: .system(.serif)),
         FontPairing(name: "Gallery", heading: .family("Optima"), body: .family("Palatino")),
         FontPairing(name: "Almanac", heading: .family("Gill Sans"), body: .family("Baskerville")),
-        FontPairing(name: "Bulletin", heading: .family("Avenir Next"), body: .family("Charter"), headingWeight: .semibold),
+        FontPairing(name: "Bulletin", heading: .family("Avenir Next"), body: .family("Charter")),
         FontPairing(name: "Novel", body: .family("Hoefler Text")),
     ]
 }

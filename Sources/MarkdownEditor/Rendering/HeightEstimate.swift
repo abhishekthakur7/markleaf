@@ -68,7 +68,11 @@ struct HeightEstimate {
             let padding = theme.codeBox.padding
             guard NSLocationInRange(line.location, content.contentRange) else { return padding.height }
             let margins = nesting.boxMargins
-            return code.height(of: line.length, in: width - margins.leading - margins.trailing - 2 * padding.width)
+            var height = code.height(of: line.length, in: width - margins.leading - margins.trailing - 2 * padding.width)
+            // Without a fence at an edge of the box, the line of code there has the padding.
+            if place.beginsBlock { height += theme.codeBoxPadding.top }
+            if place.endsBlock { height += theme.codeBoxPadding.bottom }
+            return height
         case .thematicBreak:
             return theme.ruleHeight
         case .table, .media, .html:

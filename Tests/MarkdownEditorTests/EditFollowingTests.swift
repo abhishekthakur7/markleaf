@@ -1,4 +1,5 @@
 import AppKit
+import MarkdownCore
 @testable import MarkdownEditor
 import Testing
 
@@ -78,6 +79,19 @@ private let longer = String(repeating: "Longer ", count: 20)
         #expect(document.isSettled == (text.utf16.count < 100_000))
         #expect(await waitUntil { document.isSettled })
         try await expectScrollBar(of: document, asWhenOpened: .live)
+    }
+
+    @Test func aPreviewOpenedBeforeAnEditWasParsedDoesNotLeaveItThatWay() async {
+        let text = "Intro.\n\n" + picturedSections(60, words: 250)
+        let document = await openDocument(text, mode: .live, liveEditLineLimit: MarkdownParser.lineCount(of: text))
+        document.placeCaret(at: 0)
+        document.type("~~~\n")
+        #expect(!document.isSettled)
+        // The line typed takes the text over the limit, so editing it again is beside a preview.
+        await document.controller.setPresentation(.reading)
+        await document.controller.setPresentation(.editing)
+        await document.controller.setPresentation(.reading)
+        #expect(await waitUntil { document.isSettled })
     }
 
     /// Edits the source at several places at once, as Replace All does: to the view that is one change

@@ -10,11 +10,10 @@ struct PairingCard: View {
     @State private var isHovered = false
 
     var body: some View {
-        let heading = pairing.heading ?? pairing.body
         Button(action: choose) {
             VStack(alignment: .leading, spacing: 0) {
                 Text("The First\nFrost")
-                    .font(Font(heading.font(ofSize: 26, weight: pairing.headingWeight)))
+                    .font(Font(pairing.headingFont(ofSize: 26)))
                     .lineLimit(2, reservesSpace: true)
                     .minimumScaleFactor(0.8)
                 Text(Specimen.sentence)

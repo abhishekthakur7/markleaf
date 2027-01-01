@@ -7,9 +7,10 @@ extension CodeLanguage {
         return Dictionary(uniqueKeysWithValues: languages.flatMap { language in language.names.map { ($0, language) } })
     }()
 
-    /// `tag` is what follows the fence, in lowercase. Some tools add to the name, as in `rust,ignore`.
+    /// `tag` is the first word after the fence, in lowercase. Some tools add to the name, as in `rust,ignore`, or
+    /// put it in braces, as in `{.python}`.
     static func named(_ tag: String) -> CodeLanguage? {
-        byName[tag] ?? byName[String(tag.prefix { !",:{".contains($0) })]
+        byName[tag] ?? byName[String(tag.drop { "{.".contains($0) }.prefix { !",:{}".contains($0) })]
     }
 
     private static let swift = CodeLanguage(
@@ -309,7 +310,7 @@ extension CodeLanguage {
         wordParts: "-./",
         sigilParts: "-",
         regions: [
-            .lineComment("#", when: .apartFromWords),
+            .lineComment("#", when: .afterBlank),
             // Only a quote that begins a value is sure to open a string, which may then go on over lines.
             .string("\"", when: .startsValue, spansLines: true, needsIndent: true),
             .string("'", escape: nil, inner: [.doubledQuote], when: .startsValue, spansLines: true, needsIndent: true),

@@ -145,6 +145,12 @@ import Testing
         ("swift", "// a\u{2029}/*\nb", "c⟨// a⟩\nc⟨/*⟩\nc⟨b⟩"),
         ("yaml", #"a: "one\#n\#n  # two"\#n- 'it''s\#n # x' # c\#n[ "p\#n # q" ]\#nd: say "hi\#n  e: 'til\#n  f: 1 # z"#,
          #"t⟨a⟩: n⟨"one⟩\#n\#nn⟨  # two"⟩\#n- n⟨'it''s⟩\#nn⟨ # x'⟩ c⟨# c⟩\#n[ n⟨"p⟩\#nn⟨ # q"⟩ ]\#nt⟨d⟩: say n⟨"hi⟩\#n  t⟨e⟩: n⟨'til⟩\#n  t⟨f⟩: n⟨1⟩ c⟨# z⟩"#),
+        ("bash", "tmux set -g status-style bg=#333,fg=#fff a:#b;#c",
+         "tmux k⟨set⟩ -g status-style bg=#n⟨333⟩,fg=#fff a:#b;c⟨#c⟩"),
+        ("yaml", "a: b=#c # d", "t⟨a⟩: b=#c c⟨# d⟩"),
+        ("swift", "#\"\"\"#\nx", "n⟨#\"\"\"#⟩\nx"),
+        ("{python}", "pass", "k⟨pass⟩"),
+        ("{.python .numberLines}", "pass", "k⟨pass⟩"),
     ])
     func coloursTheWordsOfALanguage(language: String, code: String, expected: String) {
         #expect(marked(code: code, in: language) == expected)

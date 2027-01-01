@@ -30,6 +30,14 @@ struct DocumentFile: Equatable, Sendable {
         return (Self(url: url, byteOrderMark: byteOrderMark, digest: SHA256.hash(data: data)), text)
     }
 
+    /// Whether this is the file `earlier` is of, by whatever path, and holds what `earlier` last did.
+    func isUnchanged(since earlier: Self) -> Bool {
+        guard digest == earlier.digest, let now = Self.status(of: url), let then = Self.status(of: earlier.url) else {
+            return false
+        }
+        return (now.st_dev, now.st_ino) == (then.st_dev, then.st_ino)
+    }
+
     /// None where the save is refused whatever the reader agreed to.
     var hazards: Hazards {
         guard let target = try? Self.followingLinks(from: url), refusal(toWrite: target) == nil else { return [] }

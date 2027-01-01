@@ -41,6 +41,25 @@ struct DesignViewTests {
         try await expectTitles(["Other", "Usage", "Flags"])
     }
 
+    @Test func theCurrentSectionStaysMarkedWhenTheSelectionIsCleared() throws {
+        let list = OutlineList(undoTarget: NSObject()) { _ in }
+        let table = try #require(list.scrollView.documentView as? NSTableView)
+        list.show([.init(id: 0, level: 1, title: "Guide", location: 0), .init(id: 1, level: 2, title: "Usage", location: 9)])
+        list.mark(1)
+        let marked = table.selectedRow
+        // What a click below the last row does.
+        table.deselectAll(nil)
+        #expect(table.selectedRow == marked)
+    }
+
+    @Test(arguments: [FontFace.family("Optima"), nil])
+    func aPairingPreviewsTheHeadingItGivesTheDocument(headingFace: FontFace?) {
+        let pairing = FontPairing(name: "", heading: headingFace, body: .system(.serif))
+        var style = DocumentStyle(design: .editorial)
+        pairing.apply(to: &style)
+        #expect(pairing.headingFont(ofSize: 26).fontName == Theme(style).headings[0].font.fontName)
+    }
+
     @Test(arguments: [(height: 360.0, scrolls: true), (height: 640.0, scrolls: false)])
     func typeSheetStaysWithinItsSpace(height: Double, scrolls: Bool) throws {
         _ = NSApplication.shared

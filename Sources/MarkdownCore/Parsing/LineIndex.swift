@@ -2,14 +2,22 @@ import Foundation
 
 /// Maps the parser's positions (line plus UTF-8 column) onto UTF-16 offsets.
 struct LineIndex {
+    /// cmark reads a NUL as the three bytes of U+FFFD, which moves every column after it. DEL means
+    /// the same to it in one: no space, no punctuation, fine in a link.
+    private static let nulStandIn: UInt8 = 0x7F
+
+    /// The text in UTF-8, as the parser is to read it.
     let bytes: [UInt8]
+    /// How long a byte order mark that opens the text is. The parser skips it, though the columns it
+    /// reports still count it.
+    private let markLength: Int
     private let utf16Length: Int
     private let utf8Starts: [Int]
     private let utf16Starts: [Int]
     private let isASCII: [Bool]
 
     init(_ text: String) {
-        let bytes = Array(text.utf8)
+        var bytes = Array(text.utf8)
         var utf8Starts = [0]
         var utf16Starts = [0]
         var isASCII: [Bool] = []
@@ -20,6 +28,9 @@ struct LineIndex {
             let byte = bytes[index]
             if byte < 0x80 {
                 utf16 += 1
+                if byte == 0 {
+                    bytes[index] = Self.nulStandIn
+                }
             } else {
                 lineIsASCII = false
                 if byte & 0xC0 != 0x80 {
@@ -36,10 +47,18 @@ struct LineIndex {
         }
         isASCII.append(lineIsASCII)
         self.bytes = bytes
+        markLength = bytes.starts(with: "\u{FEFF}".utf8) ? 3 : 0
         self.utf16Length = utf16
         self.utf8Starts = utf8Starts
         self.utf16Starts = utf16Starts
         self.isASCII = isASCII
+    }
+
+    /// What the parser made of some of `bytes`, with U+FFFD again where a NUL was.
+    static func string(fromParser bytes: UnsafeBufferPointer<UInt8>) -> String {
+        let string = String(decoding: bytes, as: UTF8.self)
+        guard bytes.contains(nulStandIn) else { return string }
+        return string.replacing(String(UnicodeScalar(nulStandIn)), with: "\u{FFFD}")
     }
 
     var lineCount: Int { utf8Starts.count }
@@ -50,8 +69,10 @@ struct LineIndex {
         return min(utf8Starts[lineIndex] + max(column - 1, 0), bytes.count)
     }
 
+    /// What of a line the parser reads: all but a byte order mark that opens the text.
     func utf8Range(ofLine line: Int) -> Range<Int> {
-        utf8Starts[line]..<(line + 1 < lineCount ? utf8Starts[line + 1] : bytes.count)
+        let start = line == 0 ? markLength : utf8Starts[line]
+        return start..<(line + 1 < lineCount ? utf8Starts[line + 1] : bytes.count)
     }
 
     func utf16Range(ofLines lines: ClosedRange<Int>) -> NSRange {

@@ -159,11 +159,11 @@ struct ParagraphRenderer {
                 hide(output, range: range)
             }
         }
+        // Where a tab ends depends on where it is on the line, however small it is set.
+        for range in request.showsSyntax ? nestingSyntax : syntax {
+            output.mutableString.replaceOccurrences(of: "\t", with: "\u{2003}", options: .literal, range: range)
+        }
         if nesting.isNested {
-            for range in nestingSyntax {
-                // Where a tab ends depends on where it is on the line.
-                output.mutableString.replaceOccurrences(of: "\t", with: "\u{2003}", options: .literal, range: range)
-            }
             if request.showsSyntax {
                 for range in markers {
                     output.addAttribute(.font, value: theme.body.font, range: range)
@@ -271,8 +271,9 @@ struct ParagraphRenderer {
         } else {
             false
         }
+        let edges = theme.codeBoxPadding
         if isFence {
-            let height = request.place.beginsBlock ? padding.height - text.drop : padding.height + text.drop
+            let height = request.place.beginsBlock ? edges.top : edges.bottom
             let line = min(height, text.glyphHeight)
             paragraph.minimumLineHeight = line
             paragraph.maximumLineHeight = line
@@ -281,11 +282,20 @@ struct ParagraphRenderer {
             paragraph.paragraphSpacing = (height - line) / 2
         } else {
             if request.place.beginsBlock {
-                paragraph.paragraphSpacingBefore += padding.height - text.drop
+                paragraph.paragraphSpacingBefore += edges.top
             }
             if request.place.endsBlock {
-                paragraph.paragraphSpacing = padding.height + text.drop
+                paragraph.paragraphSpacing = edges.bottom
             }
+        }
+        // TextKit leaves spacing out above the first line of a document and below a last one with no end.
+        if request.range.location == 0 {
+            decoration.marginAbove = paragraph.paragraphSpacingBefore + paragraph.lineSpacing
+            paragraph.paragraphSpacingBefore = 0
+        }
+        if request.text.utf16.last?.isLineEnd != true {
+            decoration.marginBelow = paragraph.paragraphSpacing
+            paragraph.paragraphSpacing = 0
         }
     }
 

@@ -98,6 +98,30 @@ private func lineStarts(of text: String) -> [(offset: Int, line: Substring)] {
         #expect(separate.barFrames(ofLineAt: 5).first?.height == alone.barFrames(ofLineAt: 3).first?.height)
     }
 
+    /// Each text has its blank line, or empty line of a quote, that makes up the gap at `blank`.
+    @Test(arguments: [("> a\n>\n\n> b", 6), ("> > a\n>\n> > b", 6)])
+    func theGapBetweenTwoQuotesIsThatBeforeAQuote(text: String, blank: Int) async {
+        let quotes = await openDocument(text)
+        let alone = await openDocument("x\n\n> b")
+        #expect(quotes.height(ofLineAt: blank) == alone.height(ofLineAt: 2))
+    }
+
+    @Test(arguments: [
+        ("    code\n\ny", "x\n\n    code\n\ny", "code", DocumentStyle.Design.native),
+        ("x\n\n    code", "x\n\n    code\n\ny", "code", .native),
+        ("```\ncode\n```", "x\n\n```\ncode\n```\n\ny", "```", .editorial),
+        ("x\n\n```\ncode\n````", "x\n\n```\ncode\n````\n\ny", "````", .editorial),
+    ])
+    func aCodeBoxIsPaddedAlikeAtTheEdgesOfTheDocument(
+        edge: String, inside: String, line: String, design: DocumentStyle.Design
+    ) async {
+        let atEdge = await openDocument(edge, style: DocumentStyle(design: design))
+        let within = await openDocument(inside, style: DocumentStyle(design: design))
+        let height = atEdge.height(ofLineAt: offset(of: line, in: edge))
+        let expected = within.height(ofLineAt: offset(of: line, in: inside))
+        #expect(abs(height - expected) < 0.5, "\(height) at the edge, \(expected) within")
+    }
+
     @Test(arguments: DocumentStyle.Design.allCases)
     func aMarkerTypedBetweenTwoQuotesJoinsTheirBars(design: DocumentStyle.Design) async {
         let document = await openDocument("> a\n \n> b", mode: .live, style: DocumentStyle(design: design))

@@ -23,7 +23,8 @@ struct MarginContents: View {
         if margin >= Self.widthForTitles {
             list.frame(width: min(margin - 8, 250))
         } else if margin >= Self.widthForTicks {
-            Group {
+            // Not a Group, whose modifiers would apply to each branch: opening would count as disappearing.
+            ZStack {
                 if isOpen {
                     list
                         .frame(width: 230)
@@ -38,6 +39,8 @@ struct MarginContents: View {
             }
             .padding(.leading, 6)
             .onHover { isOpen = $0 }
+            // No exit from hovering is sure to follow.
+            .onDisappear { isOpen = false }
         }
     }
 

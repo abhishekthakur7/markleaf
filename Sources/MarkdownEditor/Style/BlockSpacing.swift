@@ -22,13 +22,15 @@ struct BlockSpacing {
     let theme: Theme
 
     /// The distance between the blocks, whether blank lines or nothing at all is between them.
-    func gap(after previous: Block, before next: Block, underTitle: UnderTitle?) -> CGFloat {
-        guard let underTitle, let metadata = theme.metadata else { return ordinaryGap(after: previous, before: next) }
+    /// `quotesShared` is how many of the quotes around them go on from one to the other.
+    func gap(after previous: Block, before next: Block, quotesShared: Int, underTitle: UnderTitle?) -> CGFloat {
+        var ordinary: CGFloat { ordinaryGap(after: previous, before: next, quotesShared: quotesShared) }
+        guard let underTitle, let metadata = theme.metadata else { return ordinary }
         switch underTitle {
         case .next:
             return metadata.spaceAbove + drop(of: previous) - metadata.text.drop
         case .previous:
-            return max(metadata.spaceBelow + metadata.text.drop - drop(of: next), ordinaryGap(after: previous, before: next))
+            return max(metadata.spaceBelow + metadata.text.drop - drop(of: next), ordinary)
         }
     }
 
@@ -40,9 +42,10 @@ struct BlockSpacing {
         }
     }
 
-    private func ordinaryGap(after previous: Block, before next: Block) -> CGFloat {
+    private func ordinaryGap(after previous: Block, before next: Block, quotesShared: Int) -> CGFloat {
         let margins = theme.margins
-        let isWithinQuote = next.quotesShared(withPrevious: previous) > 0
+        // Not so between two quotes next to each other, even inside a third.
+        let isWithinQuote = quotesShared > 0 && min(previous.quoteDepth, next.quoteDepth) <= quotesShared
         let below = margin(
             of: previous, headings: margins.belowHeadings,
             paragraph: isInTightList(previous, next) ? margins.listItem : margins.paragraph, isWithinQuote: isWithinQuote

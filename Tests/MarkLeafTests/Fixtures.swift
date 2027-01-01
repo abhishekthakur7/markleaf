@@ -117,9 +117,10 @@ final class Desk {
     }
 
     /// Asks for the file from inside a question, and runs the run loop as the alert would meanwhile.
-    func openWhileAsking(_ url: URL) {
+    @discardableResult
+    func openWhileAsking(_ url: URL) -> Task<Void, Never> {
         let earlier = disk.reads[url.lastPathComponent, default: 0]
-        Task { await session.open(url) }
+        let opening = Task { await session.open(url) }
         runTheRunLoop { disk.reads[url.lastPathComponent, default: 0] > earlier }
         #expect(disk.reads[url.lastPathComponent, default: 0] > earlier)
         // What the read leads to passes between the main actor and other threads. So do these, which
@@ -132,6 +133,7 @@ final class Desk {
             }
             runTheRunLoop { isThrough }
         }
+        return opening
     }
 
     private func runTheRunLoop(until condition: () -> Bool) {

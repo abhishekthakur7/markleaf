@@ -26,6 +26,9 @@ struct DiagramRendererTests {
         case .drawn(let image):
             #expect(isValid)
             #expect(image.size.width > 0 && image.size.height > 0)
+            // A small diagram drawn wider than the page would be shrunk to it, and its text with it.
+            let page = Self.look.theme.columnWidth + 2 * Self.look.theme.preferredOutset
+            #expect(image.size.width <= page)
         case .undrawable:
             #expect(!isValid)
         case .failed:

@@ -18,6 +18,10 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
         fatalError("init(coder:) is not supported")
     }
 
+    override var topMargin: CGFloat { super.topMargin + decoration.marginAbove }
+
+    override var bottomMargin: CGFloat { super.bottomMargin + decoration.marginBelow }
+
     /// The whole width of the page beside this line.
     private var page: CGRect {
         let width = textLayoutManager?.textContainer?.size.width ?? layoutFragmentFrame.width

@@ -34,7 +34,10 @@ private final class HostController: NSViewController {
         view = NSView()
         let content = document.view
         if let focused = content.window?.firstResponder as? NSView, focused.isDescendant(of: content) {
-            focusToRestore = focused
+            // A field being typed in has lent it the window's field editor, which leaves the field as
+            // it moves. The field is what can be given the keyboard again.
+            let editor = focused as? NSText
+            focusToRestore = editor?.isFieldEditor == true ? editor?.delegate as? NSView : focused
         }
         document.removeFromParent()
         addChild(document)

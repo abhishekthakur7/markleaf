@@ -42,6 +42,9 @@ struct Decoration: Equatable {
     var hasInlineCode = false
     /// Kept free above the line, outside of what is drawn.
     var spaceAbove: CGFloat = 0
+    /// What the line's own height has above and below it in place of paragraph spacing.
+    var marginAbove: CGFloat = 0
+    var marginBelow: CGFloat = 0
     /// How far the column of text is from the sides of the page.
     var outset: CGFloat = 0
     /// How much lower the text is than in the middle of its lines.

@@ -156,11 +156,19 @@ final class Theme {
         }
     }
 
-    func gap(after previous: Block, before next: Block, underTitle: BlockSpacing.UnderTitle? = nil) -> CGFloat {
-        BlockSpacing(theme: self).gap(after: previous, before: next, underTitle: underTitle)
+    func gap(
+        after previous: Block, before next: Block, quotesShared: Int, underTitle: BlockSpacing.UnderTitle? = nil
+    ) -> CGFloat {
+        BlockSpacing(theme: self).gap(after: previous, before: next, quotesShared: quotesShared, underTitle: underTitle)
     }
 
     var paragraphGap: CGFloat { values.margins.paragraph }
+
+    /// What a code box has above its first line of code and below its last, which is set lower than the
+    /// middle of its line.
+    var codeBoxPadding: (top: CGFloat, bottom: CGFloat) {
+        (values.codeBox.padding.height - values.code.drop, values.codeBox.padding.height + values.code.drop)
+    }
 }
 
 extension Array {

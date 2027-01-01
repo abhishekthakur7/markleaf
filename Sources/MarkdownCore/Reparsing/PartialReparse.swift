@@ -89,14 +89,23 @@ struct PartialReparse {
             source += text.substring(with: definition)
             source += source.utf16.last == 0x0A ? "\n" : "\n\n"
         }
-        let definitionsLength = source.utf16.count
+        // The parser drops a byte order mark on its first line only, so the window's first line has to
+        // be the first one here exactly when it is in the whole text.
+        if window.length > 0, text.character(at: window.location) == 0xFEFF {
+            if window.location == 0 {
+                guard source.isEmpty else { return nil }
+            } else if source.isEmpty {
+                source = "\n"
+            }
+        }
+        let prefixLength = source.utf16.count
         source += text.substring(with: window)
         let parsed = MarkdownParser.parse(source)
         guard let found = parsed.linkDefinitions,
-              found.allSatisfy({ $0.upperBound <= definitionsLength }),
-              parsed.blocks.allSatisfy({ $0.range.location >= definitionsLength })
+              found.allSatisfy({ $0.upperBound <= prefixLength }),
+              parsed.blocks.allSatisfy({ $0.range.location >= prefixLength })
         else { return nil }
-        return parsed.blocks.map { $0.moved(by: window.location - definitionsLength) }
+        return parsed.blocks.map { $0.moved(by: window.location - prefixLength) }
     }
 
     /// Where in `parsed` the top-level node `old` shows up again, unchanged apart from its position.

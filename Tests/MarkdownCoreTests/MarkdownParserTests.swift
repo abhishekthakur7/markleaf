@@ -37,6 +37,15 @@ private func visibleText(_ source: String) -> String {
     ("- item with **bold**\n  - child `code`", "- item with bold\n  - child code"),
     ("~~~\nfenced\n~~~\n", "fenced\n"),
     ("```\nunclosed", "unclosed"),
+    ("````\ncode\n```", "code\n```"),
+    ("```\n    ```", "    ```"),
+    ("```\n> ```", "> ```"),
+    ("a\0b **c** d", "a\0b c d"),
+    ("\u{FEFF}> a", "\u{FEFF}a"),
+    (
+        "\u{FEFF}1. woré漢 d===\n o<!é漢 \r===\n\u{FEFF}`[link](https://example.com) \n\u{FEFF}\n",
+        "\u{FEFF}1. woré漢 d===\n o<!é漢 \r===\n\u{FEFF}`link \n\u{FEFF}\n"
+    ),
     ("    indented code", "    indented code"),
     ("héllo 🌍 **bold** 漢字 `x`", "héllo 🌍 bold 漢字 x"),
     ("  indented\n**flush** more", "  indented\nflush more"),
@@ -90,6 +99,7 @@ func classifiesBlocks(source: String, kinds: [BlockKind]) {
 @Test(arguments: [
     ("<!--\nnote\n-->\n\ntext\n", ["<!--\nnote\n-->\n", "text\n"]),
     ("> <!-- a\n> b\n-->", ["> <!-- a\n> b\n", "-->"]),
+    ("    code\n\n\n\ntext", ["    code\n", "text"]),
 ])
 func coversTheLinesOfEachBlock(source: String, blocks: [String]) {
     #expect(MarkdownParser.parse(source).blocks.map { substring(source, $0.range) } == blocks)
@@ -157,6 +167,7 @@ func titlesAHeadingBelowADefinitionQuickly(definition: String, line: String, cou
     ("a<br class=\"x\">b", "a\nb"),
     ("a</br>b", "a\nb"),
     ("a<brx>b", "a<brx>b"),
+    ("a\0b", "a\u{FFFD}b"),
 ])
 func readsCellAsABrowserShowsIt(source: String, text: String) throws {
     let block = try #require(MarkdownParser.parse("| h |\n|---|\n| \(source) |").blocks.first)
@@ -203,6 +214,7 @@ private func outline(_ source: String) -> [String] {
     ("- \n- - \n-\n  a\n- b", ["1 1:•(- ) ", "2 1:•(- ) 2:•(- ) ", "1 1:•(-) ", "1 a", "1 1:•(- ) b"]),
     ("> -\n> - é🌍 [ ]\r\n", ["1 1:•(-) ", "1 1:•(- ) é🌍 [ ]"]),
     ("para\n\n> quote", []),
+    ("\u{FEFF}- a", ["1 1:•(- ) \u{FEFF}a"]),
 ])
 func describesLists(source: String, expected: [String]) {
     #expect(outline(source) == expected)

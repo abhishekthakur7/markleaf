@@ -11,8 +11,9 @@ struct BlockExtents {
         guard let range = node.range else { return nil }
         let first = min(max(range.lowerBound.line, 1), lines.lineCount) - 1
         // An HTML block that its end marker closes on a later line is reported as stopping short of
-        // that line. Its literal holds every line it has.
-        if node.kind == .htmlBlock {
+        // that line, and indented code as reaching into the blank lines after it. Their literals hold
+        // exactly the lines they have.
+        if node.kind == .htmlBlock || (node.kind == .codeBlock && !node.isFenced) {
             return first...min(first + max(node.literalLineCount, 1), lines.lineCount) - 1
         }
         var last = min(max(range.upperBound.line, 1), lines.lineCount) - 1

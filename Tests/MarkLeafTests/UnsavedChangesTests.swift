@@ -152,10 +152,10 @@ struct UnsavedChangesTests {
         _ = try desk.file("a.md", "theirs")
         desk.answers.savesAnyway = true
         defer { desk.answers.whileAsking = {} }
-        desk.answers.whileAsking = { desk.openWhileAsking(a) }
+        var opening: Task<Void, Never>?
+        desk.answers.whileAsking = { opening = desk.openWhileAsking(a) }
         await fromTheRunLoop { desk.session.save() }
-        try await wait { !desk.session.isEditing && desk.session.pageNotice == nil }
-        #expect(!desk.session.isEditing)
+        try await #require(opening).value
         #expect(desk.shown == "EDIT alpha")
         #expect(desk.onDisk(a) == "EDIT alpha")
     }

@@ -172,6 +172,21 @@ enum Trouble {
         try await expectAsBefore(in: reading)
     }
 
+    @Test(arguments: [
+        (file: "float.tiff", width: 300, height: 100, isFloatingPoint: true, shownHeight: 100),
+        // A divider, which comes to a fraction of a point.
+        (file: "divider.png", width: 4000, height: 1, isFloatingPoint: false, shownHeight: 1),
+    ])
+    func anUnusualPictureIsShown(
+        file: String, width: Int, height: Int, isFloatingPoint: Bool, shownHeight: Int
+    ) async throws {
+        let images = try TestImages()
+        try images.writePicture(file, width: width, height: height, isFloatingPoint: isFloatingPoint)
+        let document = await openDocument("![](\(file))\n", baseURL: images.directory)
+        let shown = try await shownPicture(in: document.controller.primary, of: document)
+        #expect(shown.size.height == CGFloat(shownHeight))
+    }
+
     /// Wide, tall and very tall. Only the budget of pixels keeps one from being decoded as sharp as it is shown.
     @Test(arguments: [(width: 4000, height: 1000), (width: 1170, height: 2532), (width: 1000, height: 8000)])
     func aPictureIsDecodedAsSharpAsItIsShown(width: Int, height: Int) async throws {

@@ -107,4 +107,19 @@ struct OpeningTests {
         try await wait { desk.shown == "alpha" }
         #expect(!isUp)
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [("link.md", false), ("a.md", true)])
+    func askingForTheFileOnScreenReadsItAnewOnlyIfItHasChanged(name: String, isChangedOutside: Bool) async throws {
+        let desk = try Desk()
+        let a = try desk.file("a.md", "alpha")
+        try desk.link("link.md", to: "a.md")
+        await desk.edit(a)
+        desk.answers.unsaved = .discard
+        if isChangedOutside { _ = try desk.file("a.md", "theirs") }
+        await desk.session.open(desk.folder.appendingPathComponent(name))
+        #expect(desk.answers.asked == (isChangedOutside ? [.unsaved("a.md")] : []))
+        #expect(desk.shown == (isChangedOutside ? "theirs" : "EDIT alpha"))
+        #expect(desk.session.isEditing == !isChangedOutside)
+        #expect(desk.session.fileURL == a)
+    }
 }

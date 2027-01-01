@@ -12,6 +12,9 @@ struct MermaidConfiguration: Hashable, Sendable {
         let family = diagram.font.css
         let size = diagram.fontSize
 
+        // At the design's own text size and line width: a diagram is drawn once and scaled to the reader's.
+        let page = PageMeasures(for: DocumentStyle(design: look.theme.style.design))
+
         var variables: [String: Any] = [
             "darkMode": look.isDark,
             "background": css(colors.page),
@@ -55,6 +58,8 @@ struct MermaidConfiguration: Hashable, Sendable {
                 .edgeLabel, .edgeLabel p, .edgeLabel span { font-size: \(diagram.edgeLabelSize)px; font-style: \(diagram.hasItalicEdgeLabels ? "italic" : "normal"); color: \(css(colors.mutedText)); }
                 """,
             "flowchart": ["nodeSpacing": 40, "rankSpacing": 34, "padding": 11],
+            // Without it a Gantt chart is as wide as the hidden web page, and shrinks to fit the document.
+            "gantt": ["useWidth": page.columnWidth + 2 * page.preferredOutset],
         ]
         let data = try? JSONSerialization.data(withJSONObject: configuration, options: .sortedKeys)
         json = data.map { String(decoding: $0, as: UTF8.self) } ?? "{}"

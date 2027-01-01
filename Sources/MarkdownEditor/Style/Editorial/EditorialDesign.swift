@@ -47,7 +47,7 @@ extension DesignDefinition {
         let headingSize = size * pow(xHeight / headingFont.font(ofSize: size).xHeight, 0.75)
         let codeSize = size * xHeight / style.codeFont.font(ofSize: size).xHeight
         let isSans = headingFont.isSans
-        let headingWeight: NSFont.Weight = isSans ? .semibold : .regular
+        let headingWeight = headingFont.editorialHeadingWeight
 
         func heading(
             _ scale: CGFloat, weight: NSFont.Weight? = nil, isItalic: Bool = false,
@@ -161,6 +161,9 @@ extension DesignDefinition {
 }
 
 extension FontFace {
+    /// The weight of the Editorial design's headings in this face.
+    package var editorialHeadingWeight: NSFont.Weight { isSans ? .semibold : .regular }
+
     fileprivate var isSans: Bool {
         switch self {
         case .system(let design): design != .serif

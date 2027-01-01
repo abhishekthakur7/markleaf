@@ -61,13 +61,13 @@ struct NodeReader {
         var firstContentLine = lineRange.lowerBound
         var lastContentLine = lineRange.upperBound
         var hidden: [Range<Int>] = []
-        if code.isFenced, let start = extents.utf8Range(of: code)?.lowerBound, start < lines.bytes.count {
-            let fence = lines.bytes[start]
+        if code.isFenced, let start = extents.utf8Range(of: code)?.lowerBound {
             let openingLine = lines.utf8Range(ofLine: lineRange.lowerBound)
             // A list marker in front of the fence stays visible.
             hidden.append(containers.opensItem(lineRange.lowerBound) ? start..<openingLine.upperBound : openingLine)
             firstContentLine += 1
-            if lineRange.upperBound > lineRange.lowerBound, isClosingFence(line: lineRange.upperBound, character: fence) {
+            // A line that is neither the opening fence nor content is the closing one.
+            if lineRange.count > code.literalLineCount + 1 {
                 hidden.append(lines.utf8Range(ofLine: lineRange.upperBound))
                 lastContentLine -= 1
             }
@@ -155,7 +155,7 @@ struct NodeReader {
                 addDelimited(child, style: .strikethrough, positions, to: &leaf)
             case .link, .image:
                 addDelimited(child, style: .link(destination: child.destination), positions, to: &leaf)
-                if let range = positions.range(of: child), lines.bytes[range.lowerBound] == UInt8(ascii: "<") {
+                if let range = positions.range(of: child), lines.bytes[range].first == UInt8(ascii: "<") {
                     literal.append(range)
                 }
             case .code:
@@ -225,14 +225,6 @@ struct NodeReader {
         let end = lines.bytes.runEnd(from: start, to: lineEnd) { $0.isBlank || $0 == UInt8(ascii: "#") }
         let reachesLineEnd = end == lineEnd || lines.bytes[end].isLineEnd
         return reachesLineEnd ? end : start
-    }
-
-    private func isClosingFence(line: Int, character: UInt8) -> Bool {
-        let bounds = lines.utf8Range(ofLine: line)
-        let index = lines.bytes.indexAfterQuoteMarkers(in: bounds)
-        let run = lines.bytes.runLength(of: character, from: index, to: bounds.upperBound)
-        guard run >= 3 else { return false }
-        return lines.bytes[(index + run)..<bounds.upperBound].allSatisfy { $0.isBlank || $0.isLineEnd }
     }
 
     // MARK: Positions

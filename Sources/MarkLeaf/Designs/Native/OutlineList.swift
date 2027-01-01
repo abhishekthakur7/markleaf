@@ -141,7 +141,11 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        if !isUpdating {
+        guard !isUpdating else { return }
+        if tableView.selectedRow < 0 {
+            // A click below the last row.
+            mark(currentID)
+        } else {
             openSection(atRow: tableView.selectedRow)
         }
     }

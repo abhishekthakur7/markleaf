@@ -17,6 +17,8 @@ final class CodeRegion: Sendable {
         case none
         /// Not within a word or right after one.
         case apartFromWords
+        /// First on its line or after a blank.
+        case afterBlank
         /// Not doubled, which is how some languages write the character itself.
         case single
         /// Closes after a single character, as opposed to a lifetime.
@@ -29,7 +31,8 @@ final class CodeRegion: Sendable {
         /// the rest of this one is code.
         case hereDocument
         /// Goes on with any number of `#` and the quotes the closing mark starts with. That one has as many
-        /// `#` after its own.
+        /// `#` after its own. Several quotes do not open it where the last of them, or a later one on the line,
+        /// closes a string of a single quote, as in `#"""#`.
         case hashes
         /// Goes on with a delimiter and `(`. The closing mark has `)` and the delimiter before it.
         case delimiter
@@ -40,7 +43,7 @@ final class CodeRegion: Sendable {
         case bracketedName
         /// Only where its last character comes once more.
         case doubled
-        /// As `apartFromWords`, and right after a `)` unless that ends a substitution, which is part of a word.
+        /// Where the shell starts a word: also after a `)` unless that ends a substitution, which is part of one.
         case shellComment
         /// Stands where a command starts and has `in` further on. Its closing mark is a whole word.
         case caseStatement
@@ -133,9 +136,11 @@ final class CodeRegion: Sendable {
         case .none:
             return true
         case .apartFromWords:
-            return isApartFromWords(index, in: line)
+            return follows("([{,;:|&=", index, in: line)
+        case .afterBlank:
+            return follows("", index, in: line)
         case .shellComment:
-            if isApartFromWords(index, in: line) { return true }
+            if follows("(;|&<>", index, in: line) { return true }
             return unit(index - 1) == .init(ascii: ")") && unit(index - 2) != .backslash
                 && !endsSubstitution(index - 1, in: line)
         case .doubled:
@@ -186,7 +191,12 @@ final class CodeRegion: Sendable {
             let hashes = line[start...].prefix { $0 == .init(ascii: "#") }
             let quotes = closeUnits.prefix { $0 == .init(ascii: "\"") }
             guard line[hashes.endIndex...].starts(with: quotes) else { return nil }
-            return (CodePattern(units: closeUnits + hashes), hashes.endIndex + quotes.count)
+            let end = hashes.endIndex + quotes.count
+            if quotes.count > 1 {
+                let closeOfOne = CodePattern(units: Array(closeUnits.dropFirst(quotes.count - 1)) + hashes)
+                if line[(end - 1)...].indices.contains(where: { closeOfOne.matches(at: $0, in: line) }) { return nil }
+            }
+            return (CodePattern(units: closeUnits + hashes), end)
         case .delimiter:
             // The language allows no more than 16.
             let delimiter = line[start...].prefix(17).prefix { !$0.isBlank && !"()\\".utf16.contains($0) }
@@ -207,14 +217,15 @@ final class CodeRegion: Sendable {
             let tag = line[start...].prefix { $0.isWordPart && $0 != open.units[0] }
             guard tag.first?.isDigit != true, line[tag.endIndex...].first == open.units[0] else { return nil }
             return (CodePattern(units: open.units + tag + open.units), tag.endIndex + 1)
-        case .none, .apartFromWords, .single, .character, .regularExpression, .name, .bracketedName, .doubled,
+        case .none, .apartFromWords, .afterBlank, .single, .character, .regularExpression, .name, .bracketedName, .doubled,
              .shellComment, .caseStatement, .startsLine, .startsValue, .wholeName:
             return nil
         }
     }
 
-    private func isApartFromWords(_ index: Int, in line: ArraySlice<UInt16>) -> Bool {
-        line[..<index].last.map { $0.isBlank || "([{,;:|&=".utf16.contains($0) } ?? true
+    /// Whether `index` starts its line or comes after a blank or one of `marks`.
+    private func follows(_ marks: String, _ index: Int, in line: ArraySlice<UInt16>) -> Bool {
+        line[..<index].last.map { $0.isBlank || marks.utf16.contains($0) } ?? true
     }
 
     /// Whether the `)` at `end` closes `$(`, `<(` or the like, going by the line alone.

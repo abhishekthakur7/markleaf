@@ -14,13 +14,19 @@ enum PageNotice: Equatable {
 @Observable
 final class DocumentSession {
     /// What the text on screen has that the file does not.
-    private enum Changes {
+    private enum Changes: Equatable {
         case none
-        /// The reader has neither saved them nor given them up.
-        case unsaved
+        /// The reader has neither saved them nor given them up. `overGivenUp`: the text also still
+        /// has edits that were given up before these were typed.
+        case unsaved(overGivenUp: Bool)
         /// The reader gave them up, and the text holding them is still on screen. Typing makes them
         /// `unsaved` again, along with what is typed.
         case givenUp
+
+        /// Until the text is saved or replaced, reading the file again is what rids it of these.
+        var holdsGivenUpEdits: Bool {
+            self == .givenUp || self == .unsaved(overGivenUp: true)
+        }
     }
 
     typealias Contents = (file: DocumentFile, text: String)
@@ -68,13 +74,17 @@ final class DocumentSession {
         self.patience = patience
         self.read = read
         documentController.onChange = { [weak self] in
-            self?.changes = .unsaved
+            guard let self else { return }
+            changes = .unsaved(overGivenUp: changes.holdsGivenUpEdits)
         }
     }
 
     var fileURL: URL? { file?.url }
 
-    var hasUnsavedChanges: Bool { file != nil && changes == .unsaved }
+    var hasUnsavedChanges: Bool {
+        guard case .unsaved = changes else { return false }
+        return file != nil
+    }
 
     var title: String {
         guard let file else { return "MarkLeaf" }
@@ -216,6 +226,8 @@ final class DocumentSession {
             }
             return
         }
+        // A file asked for while it is on screen stays as the reader has it.
+        if !changes.holdsGivenUpEdits, let file, next.file.isUnchanged(since: file) { return }
         guard settleUnsavedChanges() != .cancel else { return }
         // Saving, whether just now or while the file was on its way, may have written to it.
         guard savesMade == savesBefore else {

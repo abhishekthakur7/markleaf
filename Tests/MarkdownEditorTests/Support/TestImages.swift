@@ -29,11 +29,11 @@ final class TestImages {
     /// Writes a picture in the format that its name says, with enough in it that half of the file is
     /// still the start of a picture.
     @discardableResult
-    func writePicture(_ name: String, width: Int, height: Int) throws -> URL {
+    func writePicture(_ name: String, width: Int, height: Int, isFloatingPoint: Bool = false) throws -> URL {
         guard let type = UTType(filenameExtension: (name as NSString).pathExtension) else {
             throw CocoaError(.fileWriteUnknown)
         }
-        return try writeImage(name, as: type, width: width, height: height) { context in
+        return try writeImage(name, as: type, width: width, height: height, isFloatingPoint: isFloatingPoint) { context in
             var random = SeededGenerator(state: 1)
             for y in stride(from: 0, to: height, by: 4) {
                 for x in stride(from: 0, to: width, by: 4) {
@@ -45,12 +45,16 @@ final class TestImages {
     }
 
     private func writeImage(
-        _ name: String, as type: UTType, width: Int, height: Int, draw: (CGContext) -> Void
+        _ name: String, as type: UTType, width: Int, height: Int, isFloatingPoint: Bool = false,
+        draw: (CGContext) -> Void
     ) throws -> URL {
         let url = directory.appendingPathComponent(name)
-        guard let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        let space = isFloatingPoint ? CGColorSpace(name: CGColorSpace.extendedLinearSRGB) : CGColorSpaceCreateDeviceRGB()
+        let floatingPoint = CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        guard let space, let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: isFloatingPoint ? 32 : 8, bytesPerRow: 0,
+            space: space,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue | (isFloatingPoint ? floatingPoint : 0)
         ) else { throw CocoaError(.fileWriteUnknown) }
         draw(context)
         guard let image = context.makeImage(),

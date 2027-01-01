@@ -142,10 +142,7 @@ final class ImageCache {
     }
 
     private nonisolated static func surface(showing image: CGImage) -> IOSurface? {
-        let colors = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
-            ?? CGColorSpace(name: CGColorSpace.sRGB)
-        guard let colors,
-              let surface = IOSurface(properties: [
+        guard let surface = IOSurface(properties: [
                   .width: image.width,
                   .height: image.height,
                   .bytesPerElement: 4,
@@ -154,13 +151,20 @@ final class ImageCache {
         else { return nil }
         surface.lock(options: [], seed: nil)
         defer { surface.unlock(options: [], seed: nil) }
-        guard let context = CGContext(
-            data: surface.baseAddress, width: image.width, height: image.height,
-            bitsPerComponent: 8, bytesPerRow: surface.bytesPerRow, space: colors,
-            bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        ) else { return nil }
+        func context(in colors: CGColorSpace) -> CGContext? {
+            CGContext(
+                data: surface.baseAddress, width: image.width, height: image.height,
+                bitsPerComponent: 8, bytesPerRow: surface.bytesPerRow, space: colors,
+                bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+            )
+        }
+        // No 8-bit context can be had in the extended-range spaces of floating-point pictures.
+        let own = image.colorSpace.flatMap { $0.model == .rgb && $0.supportsOutput ? $0 : nil }
+        guard let context = own.flatMap(context) ?? CGColorSpace(name: CGColorSpace.sRGB).flatMap(context) else {
+            return nil
+        }
         context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
-        if let profile = colors.copyPropertyList() {
+        if let profile = context.colorSpace?.copyPropertyList() {
             IOSurfaceSetValue(surface, kIOSurfaceColorSpace, profile)
         }
         return surface

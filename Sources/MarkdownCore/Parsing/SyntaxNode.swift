@@ -86,9 +86,10 @@ struct SyntaxNode {
     /// The content of text, a code span or inline HTML.
     var literal: String { String(node.pointee.as.literal) }
 
-    /// How many lines the content of an HTML block runs over.
+    /// How many lines the content of a code or HTML block runs over. For code, neither fence counts,
+    /// nor do the blank lines that trail an indented block.
     var literalLineCount: Int {
-        let literal = node.pointee.as.literal
+        let literal = kind == .codeBlock ? node.pointee.as.code.literal : node.pointee.as.literal
         let bytes = UnsafeBufferPointer(start: literal.data, count: Int(literal.len))
         return bytes.indices.count { bytes[$0].endsLine(before: $0 + 1 < bytes.count ? bytes[$0 + 1] : nil) }
     }
@@ -165,6 +166,6 @@ extension SyntaxNode.Kind {
 
 extension String {
     fileprivate init(_ chunk: cmark_chunk) {
-        self.init(decoding: UnsafeBufferPointer(start: chunk.data, count: Int(chunk.len)), as: UTF8.self)
+        self = LineIndex.string(fromParser: UnsafeBufferPointer(start: chunk.data, count: Int(chunk.len)))
     }
 }
