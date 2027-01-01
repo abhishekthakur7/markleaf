@@ -29,7 +29,7 @@ struct HeightEstimate {
         in range: NSRange, of text: NSString, shownAs mode: EditorMode, parsedAs document: ParsedDocument,
         width: CGFloat, outset: CGFloat
     ) -> [LineHeights.Line] {
-        var place = LinePlace(range: NSRange(location: range.location, length: 0), in: document)
+        var place = LinePlace(range: NSRange(location: range.location, length: 0), of: text, parsedAs: document)
         return text.lines(in: range).map { line in
             // The last line fragment includes the empty line after a line end that ends the text.
             guard line.length > 0 else { return LineHeights.Line(length: 0, height: 0) }
@@ -62,6 +62,7 @@ struct HeightEstimate {
             let visible = line.length * (block.range.length - hidden) / max(block.range.length, 1)
             return (block.quoteDepth > 0 ? quote : body).height(of: visible, in: column)
         case .heading(let level):
+            if place.isHiddenHeadingLine { return 0 }
             return headings[headingLevel: level].height(of: line.length, in: column)
         case .codeBlock(let content):
             let padding = theme.codeBox.padding

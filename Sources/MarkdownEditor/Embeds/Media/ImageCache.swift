@@ -20,19 +20,25 @@ final class ImageCache {
     /// The most the kept images may take, in bytes.
     private static let byteLimit = 32 * 1024 * 1024
 
-    /// Images are decoded no larger than they are ever displayed.
-    private nonisolated static let maximumPixelDimension = 1600
+    /// Images are decoded no larger than they are shown, and never to more pixels than this, which
+    /// makes it the most that one takes.
+    private nonisolated static let maximumPixels: CGFloat = 1600 * 1600
+    /// A layer cannot show more than this along a side.
+    private nonisolated static let maximumPixelDimension: CGFloat = 16_384
 
-    /// An image, and the state of the file it is of.
-    typealias Picture = (image: IOSurface, version: FileVersion)
+    /// An image, and the state of the file it is of. It is as sharp as it can be wherever it is shown
+    /// no wider than `sharpWidth` pixels.
+    typealias Picture = (image: IOSurface, version: FileVersion, sharpWidth: CGFloat)
 
     private struct Entry {
         let image: IOSurface
+        let sharpWidth: CGFloat
         var lastUse: Int
     }
 
     private struct Decoded: @unchecked Sendable {
         let image: IOSurface
+        let sharpWidth: CGFloat
     }
 
     private var entries: [FileVersion: Entry] = [:]
@@ -42,10 +48,14 @@ final class ImageCache {
 
     /// The image of the file as it was then, if it is still in memory.
     func cachedImage(of version: FileVersion) -> IOSurface? {
+        cachedPicture(of: version)?.image
+    }
+
+    func cachedPicture(of version: FileVersion) -> Picture? {
         guard let entry = entries[version] else { return nil }
         uses += 1
         entries[version]?.lastUse = uses
-        return entry.image
+        return (entry.image, version, entry.sharpWidth)
     }
 
     /// Lets go of every image. Whatever shows one keeps it.
@@ -53,42 +63,45 @@ final class ImageCache {
         entries = [:]
     }
 
-    /// The image in the file, decoded if it is not in memory. `nil` when it cannot be decoded or the
-    /// file changed while it was, and when the task was cancelled before its turn to decode came.
-    func image(at url: URL) async -> Picture? {
+    /// The image in the file, sharp at `width` pixels, decoded if none that is in memory is. `nil` when
+    /// it cannot be decoded or the file changed while it was, and when the task was cancelled before
+    /// its turn to decode came.
+    func image(at url: URL, sharpAt width: CGFloat) async -> Picture? {
         await decoding.run {
-            await picture(of: url) {
+            await picture(of: url, sharpAt: width) {
                 await Task.detached(priority: .userInitiated) {
-                    Self.decoded(url)
+                    Self.decoded(url, sharpAt: width)
                 }.value
             }
         }
     }
 
-    /// As `image(at:)`, for a picture that `draw` makes of the file, such as a frame of a video.
+    /// As `image(at:sharpAt:)`, for a picture that `draw` makes of the file at the one size that it has,
+    /// such as a frame of a video.
     func image(of url: URL, drawnBy draw: () async -> CGImage?) async -> Picture? {
-        await picture(of: url) {
+        await picture(of: url, sharpAt: 0) {
             guard let drawn = await draw() else { return nil }
             return await Task.detached(priority: .userInitiated) {
-                Self.surface(showing: drawn).map(Decoded.init)
+                Self.surface(showing: drawn).map { Decoded(image: $0, sharpWidth: .infinity) }
             }.value
         }
     }
 
     /// Nothing is kept unless the file stayed in one state from before it was read until after.
-    private func picture(of url: URL, madeBy make: () async -> Decoded?) async -> Picture? {
+    private func picture(of url: URL, sharpAt width: CGFloat, madeBy make: () async -> Decoded?) async -> Picture? {
         let version = FileVersion(url)
-        if let cached = cachedImage(of: version) {
-            return (cached, version)
+        if let cached = cachedPicture(of: version), cached.sharpWidth >= width {
+            return cached
         }
-        guard !Task.isCancelled, let image = await make()?.image, FileVersion(url) == version else { return nil }
-        keep(image, for: version)
-        return (image, version)
+        guard !Task.isCancelled, let made = await make(), FileVersion(url) == version else { return nil }
+        keep(made, for: version)
+        return (made.image, version, made.sharpWidth)
     }
 
-    private func keep(_ image: IOSurface, for key: FileVersion) {
+    /// In place of a less sharp one of the file, if there is one.
+    private func keep(_ decoded: Decoded, for key: FileVersion) {
         uses += 1
-        entries[key] = Entry(image: image, lastUse: uses)
+        entries[key] = Entry(image: decoded.image, sharpWidth: decoded.sharpWidth, lastUse: uses)
         trim()
     }
 
@@ -100,18 +113,32 @@ final class ImageCache {
         }
     }
 
-    private nonisolated static func decoded(_ url: URL) -> Decoded? {
+    private nonisolated static func decoded(_ url: URL, sharpAt width: CGFloat) -> Decoded? {
+        guard let source = ImageFile.source(at: url), let natural = ImageFile.pixelSize(of: source) else { return nil }
+        let size = decodingSize(of: natural, sharpAt: width)
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: maximumPixelDimension,
+            kCGImageSourceThumbnailMaxPixelSize: size.longSide,
         ]
-        guard let source = ImageFile.source(at: url),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
               let surface = surface(showing: image)
         else { return nil }
-        return Decoded(image: surface)
+        return Decoded(image: surface, sharpWidth: size.sharpWidth)
+    }
+
+    /// The long side to decode a picture to, and how wide it can then be shown.
+    private nonisolated static func decodingSize(
+        of natural: CGSize, sharpAt width: CGFloat
+    ) -> (longSide: Int, sharpWidth: CGFloat) {
+        let long = max(natural.width, natural.height)
+        let short = min(natural.width, natural.height)
+        // From the short side, so that rounding cannot take it past the limit.
+        let shortSide = max((short * min(1, (maximumPixels / (long * short)).squareRoot())).rounded(.down), 1)
+        let largest = min((shortSide * long / short).rounded(.down), maximumPixelDimension)
+        let wanted = (long * width / natural.width).rounded(.up)
+        return wanted < largest ? (Int(wanted), width) : (Int(largest), .infinity)
     }
 
     private nonisolated static func surface(showing image: CGImage) -> IOSurface? {

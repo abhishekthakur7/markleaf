@@ -11,6 +11,14 @@ extension UInt8 {
     /// Whether this ticks a task when it stands in its checkbox.
     var isCheck: Bool { self == UInt8(ascii: "x") || self == UInt8(ascii: "X") }
 
+    var isASCIIPunctuation: Bool {
+        switch self {
+        case UInt8(ascii: "!")...UInt8(ascii: "/"), UInt8(ascii: ":")...UInt8(ascii: "@"),
+             UInt8(ascii: "[")...UInt8(ascii: "`"), UInt8(ascii: "{")...UInt8(ascii: "~"): true
+        default: false
+        }
+    }
+
     var isDigit: Bool { UInt8(ascii: "0")...UInt8(ascii: "9") ~= self }
 
     var mayBeInListMarker: Bool {

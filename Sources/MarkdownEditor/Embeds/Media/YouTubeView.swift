@@ -1,9 +1,9 @@
 import AppKit
 
 /// The whole preview is the button. Until there is a thumbnail, and if there never is one, it stands on
-/// the fill of a box of the theme. A video that cannot be played here is opened where it is.
+/// the fill of a box of the theme. A video that will not start to play here is opened where it is.
 final class YouTubeView: PosterView {
-    private let theme: Theme
+    private var theme: Theme
     private let video: YouTubeVideo
     private let access: YouTubeAccess
 
@@ -31,11 +31,20 @@ final class YouTubeView: PosterView {
         playButton.frame = bounds
     }
 
+    override func restyle(_ theme: Theme) {
+        super.restyle(theme)
+        self.theme = theme
+        thumbnailDidChange()
+    }
+
     override func makePlayer() -> any PlayerView {
-        access.player(video, access.open) { [weak self] in
+        access.player(video, access.open) { [weak self] hasPlayed in
             guard let self, isPlaying else { return }
             stop()
-            access.open(video.pageURL)
+            // Only the click that asked for it to start is a reason to leave the app.
+            if !hasPlayed {
+                access.open(video.pageURL)
+            }
         }
     }
 

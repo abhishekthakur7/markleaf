@@ -41,6 +41,9 @@ struct ParagraphRenderer {
         if !request.showsSyntax, let embed = request.embed {
             return embedParagraph(output, attachment: request.place.beginsBlock ? embed : nil, request: request)
         }
+        if !request.showsSyntax, request.place.isHiddenHeadingLine {
+            return collapsedParagraph(output)
+        }
         if !request.showsSyntax, block.kind == .thematicBreak {
             return ruleParagraph(output, request: request, block: block)
         }
@@ -51,6 +54,7 @@ struct ParagraphRenderer {
         let whole = NSRange(location: 0, length: output.length)
         let paragraph = NSMutableParagraphStyle()
         theme.source.setLineHeight(of: paragraph)
+        theme.source.setTabStops(of: paragraph)
         output.setAttributes(theme.source.attributes, range: whole)
         output.addAttribute(.paragraphStyle, value: paragraph, range: whole)
         if output.string.hasPrefix("#"), !request.isFencedSource {
@@ -66,10 +70,9 @@ struct ParagraphRenderer {
         output.setAttributes(theme.body.attributes, range: whole)
 
         var decoration = Decoration(outset: outset)
-        let isBlank = Self.isBlank(output.string)
-        let quoteBars = isBlank ? [] : request.place.quoteBars(in: theme, outset: outset)
+        let quoteBars = request.place.quoteBars(in: theme, outset: outset)
         let isQuoteMarker = !quoteBars.isEmpty && Self.isQuoteMarker(output.string)
-        if isBlank || isQuoteMarker {
+        if Self.isBlank(output.string) || isQuoteMarker {
             let height = request.place.blankHeight(in: theme)
             let line = min(height, theme.body.glyphHeight)
             paragraph.minimumLineHeight = line
@@ -78,13 +81,23 @@ struct ParagraphRenderer {
         } else {
             theme.body.setLineHeight(of: paragraph)
         }
-        if isQuoteMarker {
+        if let bar = quoteBars.last {
             decoration.quoteBars = quoteBars
-            indent(paragraph, by: (quoteBars.last?.x ?? 0) + theme.quoteBar.indent)
+            decoration.isRightToLeft = request.place.isRightToLeft
+            paragraph.baseWritingDirection = decoration.isRightToLeft ? .rightToLeft : .leftToRight
+            indent(paragraph, by: bar.x + theme.quoteBar.indent)
+            // Of a line with more than markers, what is not a marker stays, as a definition does.
+            let markers = isQuoteMarker
+                ? whole : NSRange(location: 0, length: output.string.prefix { " \t>".contains($0) }.utf16.count)
             if request.mode == .read {
-                hide(output, range: whole)
+                hide(output, range: markers)
             } else {
-                output.addAttribute(.foregroundColor, value: theme.syntax, range: whole)
+                output.addAttribute(.foregroundColor, value: theme.syntax, range: markers)
+                if !isQuoteMarker {
+                    hangLeadingSyntax(
+                        of: output, paragraph, tracking: theme.body.tracking, syntax: [markers], nesting: [markers]
+                    )
+                }
             }
         }
         output.addAttribute(.paragraphStyle, value: paragraph, range: whole)
@@ -102,6 +115,7 @@ struct ParagraphRenderer {
 
         let nesting = Nesting(of: block, in: theme, outset: outset)
         var decoration = decoration(of: request, in: nesting)
+        paragraph.baseWritingDirection = decoration.isRightToLeft ? .rightToLeft : .leftToRight
         decoration.drop = style.drop
         paragraph.paragraphSpacingBefore = decoration.spaceAbove
         indent(paragraph, by: nesting.indent)
@@ -111,6 +125,9 @@ struct ParagraphRenderer {
         }
         if block.isBoxed {
             putInBox(paragraph, &decoration, request: request, block: block, text: style, nesting: nesting)
+        }
+        if block.isSetAsCode {
+            style.setTabStops(of: paragraph)
         }
 
         // The order matters: each step overrides or measures what those before it set.
@@ -168,7 +185,9 @@ struct ParagraphRenderer {
             let room = theme.inlineCode(in: text).box.padding.width
             for end in [range.location - 1, range.upperBound - 1] where end >= 0 {
                 let kern = output.attribute(.kern, at: end, effectiveRange: nil) as? CGFloat ?? 0
-                output.addAttribute(.kern, value: kern + room, range: NSRange(location: end, length: 1))
+                // An attribute that ends inside a character splits it in two for drawing.
+                let character = (output.string as NSString).rangeOfComposedCharacterSequence(at: end)
+                output.addAttribute(.kern, value: kern + room, range: character)
             }
         }
         return hasInlineCode
@@ -178,6 +197,7 @@ struct ParagraphRenderer {
     private func decoration(of request: Request, in nesting: Nesting) -> Decoration {
         var decoration = Decoration(indent: nesting.indent, spaceAbove: request.place.space(in: theme), outset: outset)
         decoration.quoteBars = request.place.quoteBars(in: theme, outset: outset)
+        decoration.isRightToLeft = request.place.isRightToLeft
         if !request.showsSyntax, let list = nesting.list {
             decoration.markers = list.markers.filter { NSLocationInRange($0.range.location, request.range) }.map { marker in
                 var checkbox = marker.checkbox
@@ -214,10 +234,14 @@ struct ParagraphRenderer {
         if excess > 0, leading.length > 1 {
             // Kerning cannot take more off a character than its width, and counts as half before the
             // next one, where the caret would be off at the start of the text.
-            let starts = (0..<leading.length).map { CTLineGetOffsetForStringIndex(typeset, $0, nil) }
-            for (index, (start, end)) in zip(starts, starts.dropFirst()).enumerated() {
-                let kern = tracking - (end - start) * excess / starts[leading.length - 1]
-                line.addAttribute(.kern, value: kern, range: NSRange(location: index, length: 1))
+            var characters: [NSRange] = []
+            text.enumerateSubstrings(in: leading, options: [.byComposedCharacterSequences, .substringNotRequired]) {
+                _, character, _, _ in characters.append(character)
+            }
+            let starts = characters.map { CTLineGetOffsetForStringIndex(typeset, $0.location, nil) }
+            for (character, (start, end)) in zip(characters, zip(starts, starts.dropFirst())) {
+                let kern = tracking - (end - start) * excess / starts[starts.count - 1]
+                line.addAttribute(.kern, value: kern, range: character)
             }
         }
         paragraph.firstLineHeadIndent = max(-excess, 0)
@@ -303,6 +327,18 @@ struct ParagraphRenderer {
         return StyledParagraph(attributedString: output, decoration: decoration)
     }
 
+    /// A line with nothing to show, that takes no height.
+    private func collapsedParagraph(_ output: NSMutableAttributedString) -> StyledParagraph {
+        let whole = NSRange(location: 0, length: output.length)
+        let paragraph = NSMutableParagraphStyle()
+        // Zero would stand for no limit.
+        paragraph.maximumLineHeight = 0.001
+        keepToColumn(paragraph)
+        hide(output, range: whole)
+        output.addAttribute(.paragraphStyle, value: paragraph, range: whole)
+        return StyledParagraph(attributedString: output, decoration: Decoration())
+    }
+
     private func keepToColumn(_ paragraph: NSMutableParagraphStyle) {
         paragraph.firstLineHeadIndent = outset
         paragraph.headIndent = outset
@@ -317,11 +353,10 @@ struct ParagraphRenderer {
     private func apply(_ span: InlineSpan.Style, to output: NSMutableAttributedString, range: NSRange, in text: TextStyle) {
         switch span {
         case .emphasis:
-            changeFont(of: output, range: range) { $0.adding(.italic) }
+            // Upright where the text is italic already, or nothing would set it off.
+            changeFont(of: output, range: range) { $0.withItalic(!$0.isItalic) }
         case .strong:
-            changeFont(of: output, range: range) {
-                $0.fontDescriptor.symbolicTraits.contains(.italic) ? text.strongFont.adding(.italic) : text.strongFont
-            }
+            changeFont(of: output, range: range) { text.strongFont.withItalic($0.isItalic) }
         case .code:
             let code = theme.inlineCode(in: text)
             output.addAttributes([.font: code.font, .inlineCode: code.box, .kern: 0], range: range)
@@ -368,4 +403,7 @@ extension Block {
         default: false
         }
     }
+
+    /// Whether its source, shown as text, is set in the code face.
+    fileprivate var isSetAsCode: Bool { isBoxed || kind == .html }
 }

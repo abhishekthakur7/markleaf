@@ -8,14 +8,17 @@ import ImageIO
 /// looked into here. It refuses cut GIF, TIFF and WebP files by itself.
 enum ImageFile {
     static func source(at url: URL) -> CGImageSource? {
-        guard !isCutShort(url) else { return nil }
+        guard url.mayBeRead, !isCutShort(url) else { return nil }
         return CGImageSourceCreateWithURL(url as CFURL, nil)
     }
 
     /// As the picture is to be shown, which its orientation may turn on its side.
     static func pixelSize(at url: URL) -> CGSize? {
-        guard let source = source(at: url),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        source(at: url).flatMap(pixelSize)
+    }
+
+    static func pixelSize(of source: CGImageSource) -> CGSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? CGFloat,
               let height = properties[kCGImagePropertyPixelHeight] as? CGFloat,
               width > 0, height > 0

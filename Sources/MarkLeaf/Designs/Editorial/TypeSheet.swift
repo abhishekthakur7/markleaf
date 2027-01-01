@@ -19,18 +19,20 @@ struct TypeSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-            if isWide {
-                HStack(spacing: Self.spacing) { cards }
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: Self.spacing) {
-                        cards.frame(width: 156)
-                    }
-                    .padding(2)
+            // Where there is not the height for all of it, what is under the header scrolls. The
+            // scroll view reaches the sheet's edges, which keeps its scroller clear of the controls.
+            ViewThatFits(in: .vertical) {
+                controls
+                ScrollView {
+                    controls
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 18)
                 }
-                .scrollIndicators(.never)
+                // Short of the sheet's rounded corner.
+                .contentMargins(.bottom, 10, for: .scrollIndicators)
+                .padding(.horizontal, -20)
+                .padding(.bottom, -18)
             }
-            fields
         }
         .frame(maxWidth: .infinity)
         .onGeometryChange(for: CGFloat.self, of: \.size.width) { width = $0 }
@@ -94,6 +96,23 @@ struct TypeSheet: View {
             .help("Close")
         }
         .lineLimit(1)
+    }
+
+    private var controls: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if isWide {
+                HStack(spacing: Self.spacing) { cards }
+            } else {
+                ScrollView(.horizontal) {
+                    HStack(spacing: Self.spacing) {
+                        cards.frame(width: 156)
+                    }
+                    .padding(2)
+                }
+                .scrollIndicators(.never)
+            }
+            fields
+        }
     }
 
     private var cards: some View {

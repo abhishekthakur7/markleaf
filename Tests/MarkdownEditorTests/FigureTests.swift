@@ -8,6 +8,7 @@ import os
 /// How large a picture is drawn, and how large the image it is drawn from is.
 private struct ShownPicture {
     let size: CGSize
+    let imageWidth: Int
     let imageHeight: Int
 }
 
@@ -25,7 +26,7 @@ private func shownPicture(in pane: MarkdownPane, of document: DocumentProbe) asy
         guard let picture = firstView(ImageView.self, in: pane.textView),
               let image = picture.layer?.contents as? IOSurface
         else { return false }
-        shown = ShownPicture(size: picture.frame.size, imageHeight: image.height)
+        shown = ShownPicture(size: picture.frame.size, imageWidth: image.width, imageHeight: image.height)
         return true
     }
     return try #require(shown)
@@ -47,10 +48,10 @@ private func scrolledIntoView<View: NSView>(_ type: View.Type, at offset: Int, o
 /// Stands in for YouTube's player.
 private final class StubPlayer: NSView, PlayerView {
     let video: YouTubeVideo
-    let fail: @MainActor () -> Void
+    let fail: @MainActor (_ hasPlayed: Bool) -> Void
     private(set) var hasEnded = false
 
-    init(video: YouTubeVideo, fail: @escaping @MainActor () -> Void) {
+    init(video: YouTubeVideo, fail: @escaping @MainActor (Bool) -> Void) {
         self.video = video
         self.fail = fail
         super.init(frame: .zero)
@@ -78,6 +79,8 @@ private func play(_ preview: PosterView) throws -> any PlayerView {
 /// What can keep a picture from being loaded.
 enum Trouble {
     case missing, unreadable, goneBeforeDecoding, cutShort, cutShortBeforeDecoding
+    case pipe, linkToPipe, pipeBeforeDecoding
+    case linkToNothing
 }
 
 /// Some of these empty the cache that all pictures share and others count on what is in it, and only
@@ -103,25 +106,40 @@ enum Trouble {
     }
 
     @Test(arguments: [
-        (heightBefore: Int?.none, isLoadedFromAnotherFolder: false),
-        (heightBefore: 100, isLoadedFromAnotherFolder: false),
-        (heightBefore: 100, isLoadedFromAnotherFolder: true),
+        (heightBefore: Int?.none, isLoadedFromAnotherFolder: false, isThroughALink: false),
+        (heightBefore: 100, isLoadedFromAnotherFolder: false, isThroughALink: false),
+        (heightBefore: 100, isLoadedFromAnotherFolder: true, isThroughALink: false),
+        (heightBefore: 100, isLoadedFromAnotherFolder: false, isThroughALink: true),
     ])
-    func aPictureShowsWhatIsAtItsPathNow(heightBefore: Int?, isLoadedFromAnotherFolder: Bool) async throws {
+    func aPictureShowsWhatIsAtItsPathNow(
+        heightBefore: Int?, isLoadedFromAnotherFolder: Bool, isThroughALink: Bool
+    ) async throws {
         let text = "![](picture.png)\n"
+        let file = isThroughALink ? "target.png" : "picture.png"
         let first = try TestImages()
+        if isThroughALink {
+            try FileManager.default.createSymbolicLink(
+                at: first.directory.appendingPathComponent("picture.png"),
+                withDestinationURL: first.directory.appendingPathComponent(file)
+            )
+        }
         if let heightBefore {
-            try first.write("picture.png", width: 300, height: heightBefore)
+            try first.write(file, width: 300, height: heightBefore)
         }
         let document = await openDocument(text, baseURL: first.directory)
         _ = document.layoutEntireDocument()
+        if heightBefore != nil {
+            _ = try await shownPicture(in: document.controller.primary, of: document)
+        }
 
         let second = isLoadedFromAnotherFolder ? try TestImages() : first
-        try second.write("picture.png", width: 300, height: 200)
+        try second.write(file, width: 300, height: 200)
         await document.controller.load(text: text, baseURL: second.directory)
         document.renderNow()
         let fresh = await openDocument(text, baseURL: second.directory)
         #expect(document.layoutEntireDocument() == fresh.layoutEntireDocument())
+        let shown = try await shownPicture(in: document.controller.primary, of: document)
+        #expect(shown.imageHeight == 200)
     }
 
     @Test(arguments: [false, true])
@@ -152,6 +170,36 @@ enum Trouble {
         }
         await document.controller.setPresentation(.reading)
         try await expectAsBefore(in: reading)
+    }
+
+    /// Wide, tall and very tall. Only the budget of pixels keeps one from being decoded as sharp as it is shown.
+    @Test(arguments: [(width: 4000, height: 1000), (width: 1170, height: 2532), (width: 1000, height: 8000)])
+    func aPictureIsDecodedAsSharpAsItIsShown(width: Int, height: Int) async throws {
+        let images = try TestImages()
+        try images.write("picture.png", width: width, height: height)
+        // Narrow at first, so that what is then kept for the file is not sharp enough for the wider page.
+        let document = await openDocument("![](picture.png)\n", baseURL: images.directory, width: 400)
+        let budget = 1600.0 * 1600
+        func expectSharp() async throws {
+            let scale = document.window.backingScaleFactor
+            var shown = try await shownPicture(in: document.controller.primary, of: document)
+            var expected: CGFloat = 0
+            _ = await waitUntil {
+                document.renderNow()
+                guard let picture = firstView(ImageView.self, in: document.controller.primary.textView),
+                      let image = picture.layer?.contents as? IOSurface
+                else { return false }
+                shown = ShownPicture(size: picture.frame.size, imageWidth: image.width, imageHeight: image.height)
+                let most = min(1, (budget / Double(width * height)).squareRoot())
+                expected = min(shown.size.width * scale, CGFloat(width) * most)
+                return abs(CGFloat(image.width) - expected) <= 2
+            }
+            #expect(abs(CGFloat(shown.imageWidth) - expected) <= 2)
+            #expect(Double(shown.imageWidth * shown.imageHeight) <= budget)
+        }
+        try await expectSharp()
+        document.resizeWindow(width: 900, height: 600)
+        try await expectSharp()
     }
 
     /// The second size leaves the figure as large as it was, with only the picture in it narrower.
@@ -234,20 +282,41 @@ enum Trouble {
         ("photo.heic", .cutShort),
         ("clip.mp4", .missing),
         ("clip.mp4", .cutShort),
+        ("picture.png", .pipe),
+        ("picture.png", .linkToPipe),
+        ("picture.png", .pipeBeforeDecoding),
+        ("picture.png", .linkToNothing),
+        ("clip.mp4", .pipe),
     ])
     func aPictureThatCouldNotBeLoadedIsShownOnceItsFileCanBe(file: String, trouble: Trouble) async throws {
         let images = try TestImages()
         let url = images.directory.appendingPathComponent(file)
         let video = file.hasSuffix("mp4") ? try await images.writeVideo("source.mp4", width: 320, height: 180) : nil
+        var pipe: WatchedPipe?
         func writeFile() throws {
+            // Writing into a pipe would wait for a reader.
+            let written = trouble == .linkToNothing ? "target.png" : file
+            try? FileManager.default.removeItem(at: images.directory.appendingPathComponent(written))
             if let video {
-                try? FileManager.default.removeItem(at: url)
                 try FileManager.default.copyItem(at: video, to: url)
             } else {
-                try images.writePicture(file, width: 300, height: 100)
+                try images.writePicture(written, width: 300, height: 100)
             }
         }
-        if trouble != .missing {
+        switch trouble {
+        case .missing:
+            break
+        case .linkToNothing:
+            try FileManager.default.createSymbolicLink(
+                at: url, withDestinationURL: images.directory.appendingPathComponent("target.png")
+            )
+        case .pipe:
+            pipe = try WatchedPipe(at: url)
+        case .linkToPipe:
+            let target = images.directory.appendingPathComponent("pipe")
+            pipe = try WatchedPipe(at: target)
+            try FileManager.default.createSymbolicLink(at: url, withDestinationURL: target)
+        case .unreadable, .goneBeforeDecoding, .cutShort, .cutShortBeforeDecoding, .pipeBeforeDecoding:
             try writeFile()
         }
         if trouble == .cutShort {
@@ -261,12 +330,15 @@ enum Trouble {
         let document = await openDocument(text, baseURL: images.directory)
         let textView = document.controller.primary.textView
         let place = offset(of: "![]", in: text)
-        if trouble == .goneBeforeDecoding || trouble == .cutShortBeforeDecoding {
+        if [.goneBeforeDecoding, .cutShortBeforeDecoding, .pipeBeforeDecoding].contains(trouble) {
             _ = try scrolledIntoView(ImageView.self, at: place, of: document)
-            if trouble == .goneBeforeDecoding {
-                try FileManager.default.removeItem(at: url)
-            } else {
+            if trouble == .cutShortBeforeDecoding {
                 try images.cutShort(url)
+            } else {
+                try FileManager.default.removeItem(at: url)
+                if trouble == .pipeBeforeDecoding {
+                    pipe = try WatchedPipe(at: url)
+                }
             }
         } else {
             document.scrollToCharacter(place)
@@ -275,6 +347,8 @@ enum Trouble {
             document.renderNow()
             return firstView(MissingPictureView.self, in: textView)?.window != nil
         })
+
+        #expect(pipe?.wasOpened != true)
 
         // Nothing is tried, and so nothing laid out again, while the file stays as it is.
         let line = try #require(document.topLine)
@@ -290,6 +364,7 @@ enum Trouble {
         if trouble == .unreadable {
             try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: url.path)
         } else {
+            pipe?.stop()
             try writeFile()
         }
         document.scrollToCharacter(place)
@@ -333,6 +408,49 @@ enum Trouble {
         #expect(firstView(VideoView.self, in: textView) != nil)
     }
 
+    /// A remote one is known to be broken without being played, and a local one here only once it is.
+    @Test(arguments: [false, true])
+    func aVideoThatCannotBePlayedSaysSoAndCanBeTriedAgain(isRemote: Bool) async throws {
+        let images = try TestImages()
+        let url = try await images.writeVideo("clip.mp4", width: 320, height: 180)
+        let video = try Data(contentsOf: url)
+        // Nothing listens at the discard port of this machine.
+        let source = isRemote ? "http://127.0.0.1:9/clip.mp4" : "clip.mp4"
+        let document = await openDocument("![](\(source))\n", baseURL: images.directory)
+        let textView = document.controller.primary.textView
+        var preview: VideoView? { firstView(VideoView.self, in: textView) }
+        var notice: String? {
+            let label = preview.flatMap { firstView(NSTextField.self, in: $0) }
+            return label?.isHidden == false ? label?.stringValue : nil
+        }
+        func wait(until condition: () -> Bool) async -> Bool {
+            await waitUntil {
+                document.renderNow()
+                return condition()
+            }
+        }
+        if isRemote {
+            #expect(await wait { notice != nil })
+        } else {
+            #expect(await wait { preview.flatMap { firstView(ImageView.self, in: $0) }?.layer?.contents != nil })
+            try Data(repeating: 7, count: 100).write(to: url)
+            #expect(notice == nil)
+        }
+
+        try #require(preview).playButton.performClick(nil)
+        #expect(await wait { preview?.isPlaying == false && notice == "Could not load clip.mp4" })
+        #expect(preview?.playButton.isHidden == false)
+
+        if !isRemote {
+            try video.write(to: url)
+            try #require(preview).playButton.performClick(nil)
+            try await Task.sleep(for: .milliseconds(300))
+            document.renderNow()
+            #expect(preview?.isPlaying == true)
+            #expect(notice == nil)
+        }
+    }
+
     /// A decoded picture is too large to hold for parts of a document that are not being looked at.
     @Test(arguments: [("picture.png", false), ("picture.png", true), ("clip.mp4", false)])
     func picturesAreHeldOnlyWhileInView(file: String, afterSelectingAll: Bool) async throws {
@@ -371,13 +489,14 @@ enum Trouble {
 
     /// What can end a video that is playing.
     enum Interruption {
-        case editingStarts, editingEnds, anotherVideoStarts, scrollingFarAway, theWindowCloses
+        case editingStarts, editingInPlaceStarts, editingEnds, anotherVideoStarts, scrollingFarAway, theWindowCloses
     }
 
     private nonisolated static let videoOnYouTube = "https://youtu.be/dQw4w9WgXcQ"
 
     @Test(arguments: [
         ("clip.mp4", Interruption.editingStarts),
+        ("clip.mp4", .editingInPlaceStarts),
         ("clip.mp4", .editingEnds),
         (videoOnYouTube, .anotherVideoStarts),
         (videoOnYouTube, .scrollingFarAway),
@@ -392,7 +511,8 @@ enum Trouble {
         )
         // Tall enough to have both videos in view.
         let document = await openDocument(
-            text, liveEditLineLimit: 1, baseURL: images.directory, height: 1200, youTube: access
+            text, liveEditLineLimit: interruption == .editingInPlaceStarts ? nil : 1, baseURL: images.directory,
+            height: 1200, youTube: access
         )
         if interruption == .editingEnds {
             await document.controller.setPresentation(.editing)
@@ -409,7 +529,7 @@ enum Trouble {
         let player = try play(isLocal ? try await preview(VideoView.self) : try await preview(YouTubeView.self))
 
         switch interruption {
-        case .editingStarts: await document.controller.setPresentation(.editing)
+        case .editingStarts, .editingInPlaceStarts: await document.controller.setPresentation(.editing)
         case .editingEnds: await document.controller.setPresentation(.reading)
         case .anotherVideoStarts: _ = try play(try await preview(VideoView.self))
         case .scrollingFarAway: document.scrollToCharacter(offset(of: "A paragraph", in: text) + 3000)
@@ -424,6 +544,47 @@ enum Trouble {
         })
         #expect((player as? AVPlayerView)?.player == nil)
         #expect((player as? StubPlayer)?.hasEnded != false)
+    }
+
+    /// What has every line of a document built anew.
+    enum Redisplay { case appearanceChange, textSizeChange, narrowerPage }
+
+    @Test(arguments: [Redisplay.appearanceChange, .textSizeChange, .narrowerPage])
+    func aPlayingVideoGoesOnThrough(_ redisplay: Redisplay) async throws {
+        let access = YouTubeAccess(
+            fetch: { _ in nil }, open: { _ in }, player: { video, _, fail in StubPlayer(video: video, fail: fail) }
+        )
+        let document = await openDocument(
+            // Only this design has pictures reach past the column where there is room.
+            "![A song](\(Self.videoOnYouTube))\n", style: DocumentStyle(design: .editorial), appearance: .aqua,
+            width: 1200, youTube: access
+        )
+        let textView = document.controller.primary.textView
+        #expect(await waitUntil {
+            document.renderNow()
+            return firstView(YouTubeView.self, in: textView) != nil
+        })
+        let preview = try #require(firstView(YouTubeView.self, in: textView))
+        let player = try #require(try play(preview) as? StubPlayer)
+        let width = preview.frame.width
+
+        switch redisplay {
+        case .appearanceChange: document.window.appearance = NSAppearance(named: .darkAqua)
+        case .textSizeChange: document.controller.style.textSize += 6
+        case .narrowerPage: document.resizeWindow(width: 500, height: 600)
+        }
+        // Views are put in place a turn after their lines are drawn again.
+        for _ in 0..<10 {
+            document.renderNow()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+
+        #expect(firstView(YouTubeView.self, in: textView) === preview)
+        #expect(preview.window != nil)
+        #expect(player.superview === preview)
+        #expect(!player.hasEnded)
+        #expect(player.frame == preview.bounds)
+        #expect((preview.frame.width < width) == (redisplay == .narrowerPage))
     }
 
     @Test(arguments: [
@@ -493,12 +654,22 @@ enum Trouble {
         #expect(opened.isEmpty)
 
         document.window.makeFirstResponder(player)
-        player.fail()
+        player.fail(false)
         #expect(player.superview == nil)
         #expect(player.hasEnded)
         #expect(!button.isHidden)
         #expect(document.window.firstResponder === textView)
         #expect(opened == [URL(string: address)])
+
+        // One that stops working when it has been playing is not opened elsewhere unasked.
+        button.performClick(nil)
+        let second = try #require(players.last)
+        #expect(second !== player)
+        second.fail(true)
+        #expect(second.superview == nil)
+        #expect(second.hasEnded)
+        #expect(!button.isHidden)
+        #expect(opened.count == 1)
     }
 
     @Test(arguments: [

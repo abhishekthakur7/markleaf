@@ -11,7 +11,7 @@ final class ImageAttachment: FigureAttachment {
 
     @MainActor override func makeHeldPicture(of url: URL) -> HeldPicture? {
         guard url.isFileURL else { return nil }
-        return HeldPicture(url: url, load: ImageCache.shared.image(at:)) { [weak self] in
+        return HeldPicture(url: url, load: ImageCache.shared.image(at:sharpAt:)) { [weak self] in
             self?.pictureIsMissing(in: $0)
         } onNewVersion: { [weak self] in
             self?.measure($0)

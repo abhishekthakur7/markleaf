@@ -40,6 +40,10 @@ class EmbedAttachment: NSTextAttachment {
     /// Starts loading. Called once, when the attachment is first about to be displayed.
     @MainActor func load() {}
 
+    /// Called before the attachment is displayed, when it replaces `former`, one of the same type whose
+    /// block was edited into this one's, so that it can show what that did until it has its own content.
+    @MainActor func takeOver(from former: EmbedAttachment) {}
+
     /// Called when the attachment is about to come into view, so that it can have its content at
     /// hand by then. `viewIsFar` follows once it is not near the view any more.
     @MainActor func viewIsNear() {}
@@ -50,6 +54,11 @@ class EmbedAttachment: NSTextAttachment {
 
     @MainActor func makeView() -> NSView? {
         nil
+    }
+
+    /// The view to show in `host`, the text view that is asking.
+    @MainActor func view(in host: NSView?) -> NSView? {
+        makeView()
     }
 
     @MainActor func markUnavailable() {
@@ -74,8 +83,9 @@ class EmbedAttachment: NSTextAttachment {
     ) -> NSTextAttachmentViewProvider? {
         // TextKit only calls this on the main thread, but does not declare it.
         nonisolated(unsafe) let attachment = self
+        let host = parentView
         nonisolated(unsafe) var view: NSView?
-        MainActor.assumeIsolated { view = attachment.makeView() }
+        MainActor.assumeIsolated { view = attachment.view(in: host) }
         guard let view else { return nil }
         let provider = EmbedViewProvider(
             textAttachment: self,
@@ -87,7 +97,6 @@ class EmbedAttachment: NSTextAttachment {
         provider.view = view
         // The text view puts the view in place when it next lays out, and TextKit first asks for
         // the provider while drawing, after layout is over. Nothing else would ask for another.
-        let host = parentView
         DispatchQueue.main.async {
             MainActor.assumeIsolated { host?.needsLayout = true }
         }

@@ -44,6 +44,12 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
     }
 
     /// Frames are relative to the fragment.
+    var barFrames: [CGRect] {
+        decoration.quoteBars.map { frame(of: $0, in: $0.isTop ? page.inset(top: decoration.spaceAbove) : page) }
+    }
+
+    var markerFrames: [CGRect] { decoration.markers.map(frame(of:)) }
+
     var checkboxes: [(checkbox: Checkbox, frame: CGRect)] {
         decoration.markers.compactMap { marker in
             marker.checkbox.map { ($0, frame(of: marker)) }
@@ -57,8 +63,9 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
         if let box = decoration.box {
             draw(box, in: area, context)
         }
-        for bar in decoration.quoteBars {
-            draw(bar, in: bar.isTop ? area : line, context)
+        context.setFillColor(theme.quoteBar.color.cgColor)
+        for bar in barFrames {
+            context.fill(context.alignedToPixels(bar.offsetBy(dx: point.x, dy: point.y)))
         }
         if decoration.isRule {
             drawRule(in: area, context)
@@ -94,13 +101,20 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
         context.restoreGState()
     }
 
-    private func draw(_ part: Decoration.BarPart, in area: CGRect, _ context: CGContext) {
+    /// Relative to the fragment.
+    private func frame(of part: Decoration.BarPart, in area: CGRect) -> CGRect {
         let bar = theme.quoteBar
         let top = part.isTop ? area.minY + decoration.drop + bar.inset : area.minY
         let bottom = part.isBottom ? min(area.maxY + decoration.drop - bar.inset, area.maxY) : area.maxY
-        context.setFillColor(bar.color.cgColor)
-        let x = area.minX + decoration.outset + part.x
-        context.fill(context.alignedToPixels(CGRect(x: x, y: top, width: bar.width, height: bottom - top)))
+        return CGRect(x: x(part.x, width: bar.width), y: top, width: bar.width, height: bottom - top)
+    }
+
+    /// Where, in the fragment, something `width` wide is that is `distance` into the column from the
+    /// side that the text starts at.
+    private func x(_ distance: CGFloat, width: CGFloat) -> CGFloat {
+        decoration.isRightToLeft
+            ? page.maxX - decoration.outset - distance - width
+            : page.minX + decoration.outset + distance
     }
 
     /// Relative to the fragment.
@@ -122,8 +136,10 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
                 size = label(of: marker).size()
             }
         }
-        let end = page.minX + decoration.outset + marker.textStart - gap
-        return CGRect(x: end - size.width, y: middleOfFirstLine - size.height / 2, width: size.width, height: size.height)
+        return CGRect(
+            x: x(marker.textStart - gap - size.width, width: size.width), y: middleOfFirstLine - size.height / 2,
+            width: size.width, height: size.height
+        )
     }
 
     private var middleOfFirstLine: CGFloat {
@@ -144,7 +160,9 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
             attributes[.foregroundColor] = list.bulletColor
             return NSAttributedString(string: "•", attributes: attributes)
         case .number(let number):
-            return NSAttributedString(string: "\(number).", attributes: attributes)
+            // Between right-to-left marks the period goes on the side of the text.
+            let label = decoration.isRightToLeft ? "\u{200F}\(number).\u{200F}" : "\(number)."
+            return NSAttributedString(string: label, attributes: attributes)
         }
     }
 
@@ -229,15 +247,36 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
                     : line.typographicBounds.width
                 let origin = line.typographicBounds.origin
                 let baseline = origin.y + line.glyphOrigin.y
-                let rect = CGRect(
-                    x: point.x + origin.x + start,
-                    y: point.y + baseline - font.ascender - box.padding.height,
-                    width: end - start,
-                    height: font.ascender - font.descender + 2 * box.padding.height
-                )
-                box.draw(in: context.alignedToPixels(rect), of: context)
+                let sides = decoration.isRightToLeft
+                    ? extents(of: code).map { ($0.lowerBound - box.padding.width / 2, $0.upperBound + box.padding.width / 2) }
+                    : [(origin.x + start, origin.x + end)]
+                for (left, right) in sides {
+                    let rect = CGRect(
+                        x: point.x + left,
+                        y: point.y + baseline - font.ascender - box.padding.height,
+                        width: right - left,
+                        height: font.ascender - font.descender + 2 * box.padding.height
+                    )
+                    box.draw(in: context.alignedToPixels(rect), of: context)
+                }
             }
         }
+    }
+
+    /// Where, across the fragment, the characters of `range` are set. In text that runs both ways
+    /// their ends do not tell.
+    private func extents(of range: NSRange) -> [ClosedRange<CGFloat>] {
+        guard let textLayoutManager, let content = textLayoutManager.textContentManager,
+              let start = content.location(rangeInElement.location, offsetBy: range.location),
+              let end = content.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end)
+        else { return [] }
+        var extents: [ClosedRange<CGFloat>] = []
+        textLayoutManager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            extents.append((frame.minX - layoutFragmentFrame.minX)...(frame.maxX - layoutFragmentFrame.minX))
+            return true
+        }
+        return extents
     }
 }
 

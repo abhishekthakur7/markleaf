@@ -11,9 +11,13 @@ final class YouTubePlayer: NSView, PlayerView {
     private let webView: WKWebView
     private let spinner = NSProgressIndicator()
     private let open: @MainActor (URL) -> Void
-    private var onFailure: (@MainActor () -> Void)?
+    private var onFailure: (@MainActor (_ hasPlayed: Bool) -> Void)?
+    private var hasPlayed = false
 
-    init(video: YouTubeVideo, open: @escaping @MainActor (URL) -> Void, onFailure: @escaping @MainActor () -> Void) {
+    init(
+        video: YouTubeVideo, open: @escaping @MainActor (URL) -> Void,
+        onFailure: @escaping @MainActor (_ hasPlayed: Bool) -> Void
+    ) {
         self.open = open
         self.onFailure = onFailure
         let configuration = WKWebViewConfiguration()
@@ -66,11 +70,14 @@ final class YouTubePlayer: NSView, PlayerView {
     }
 
     private func receive(_ message: Any) {
-        if message as? String == "ready" {
+        switch message as? String {
+        case "ready":
             webView.alphaValue = 1
             spinner.removeFromSuperview()
-        } else {
-            onFailure?()
+        case "playing":
+            hasPlayed = true
+        default:
+            onFailure?(hasPlayed)
         }
     }
 
@@ -93,6 +100,7 @@ final class YouTubePlayer: NSView, PlayerView {
         function onYouTubeIframeAPIReady() {
             player = new YT.Player("player", { events: {
                 onReady: () => { clearTimeout(deadline); post("ready"); },
+                onStateChange: event => { if (event.data === YT.PlayerState.PLAYING) post("playing"); },
                 onError: event => post(event.data)
             } });
         }
@@ -125,7 +133,7 @@ extension YouTubePlayer: WKNavigationDelegate, WKUIDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        onFailure?()
+        onFailure?(hasPlayed)
     }
 
     private func follow(_ url: URL) {

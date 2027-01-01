@@ -9,11 +9,27 @@ protocol PlayerView: NSView {
 /// time, and only in an open window: otherwise its player is ended and the picture is back.
 class PosterView: NSView {
     private static weak var playing: PosterView?
+    /// TextKit takes a view out of the window as soon as its line is to be built anew, and puts it
+    /// back a layout or two later. Only one that stays out for longer has gone.
+    private static let absenceAllowed: Duration = .milliseconds(250)
+
+    /// Counts down while a view that is playing is out of the window.
+    private var leaving: Task<Void, Never>?
 
     let picture: ImageView
     let playButton = NSButton()
+    private let noticeLabel = NSTextField(labelWithString: "")
     private var player: (any PlayerView)?
     var isPlaying: Bool { player != nil }
+    var onPlay: (() -> Void)?
+    /// Why pressing play came to nothing, or is going to, shown until it is pressed again.
+    var notice: String? {
+        didSet {
+            noticeLabel.stringValue = notice ?? ""
+            noticeLabel.isHidden = notice == nil
+            needsLayout = true
+        }
+    }
 
     init(picture held: HeldPicture, cornerRadius: CGFloat, gravity: CALayerContentsGravity) {
         picture = ImageView(picture: held, cornerRadius: 0)
@@ -33,6 +49,14 @@ class PosterView: NSView {
         playButton.target = self
         playButton.action = #selector(play)
         addSubview(playButton)
+
+        noticeLabel.textColor = .white
+        noticeLabel.backgroundColor = .black.withAlphaComponent(0.7)
+        noticeLabel.drawsBackground = true
+        noticeLabel.alignment = .center
+        noticeLabel.lineBreakMode = .byTruncatingMiddle
+        noticeLabel.isHidden = true
+        addSubview(noticeLabel)
     }
 
     @available(*, unavailable)
@@ -49,6 +73,14 @@ class PosterView: NSView {
             x: (bounds.width - playButton.frame.width) / 2,
             y: (bounds.height - playButton.frame.height) / 2
         ))
+        noticeLabel.sizeToFit()
+        let width = min(noticeLabel.frame.width + 12, bounds.width - 16)
+        noticeLabel.frame = NSRect(x: (bounds.width - width) / 2, y: 12, width: width, height: noticeLabel.frame.height)
+    }
+
+    /// Takes on another look while what is playing goes on.
+    func restyle(_ theme: Theme) {
+        layer?.cornerRadius = theme.figure.cornerRadius
     }
 
     /// The player to put over the picture, already playing or on its way to it.
@@ -59,11 +91,13 @@ class PosterView: NSView {
     @objc private func play() {
         Self.playing?.stop()
         Self.playing = self
+        notice = nil
         let player = makePlayer()
         player.frame = bounds
         addSubview(player)
         self.player = player
         playButton.isHidden = true
+        onPlay?()
         // A closed window keeps its views, and a player in one would go on being heard.
         NotificationCenter.default.addObserver(
             self, selector: #selector(stop), name: NSWindow.willCloseNotification, object: window
@@ -97,8 +131,14 @@ class PosterView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil {
-            stop()
+        leaving?.cancel()
+        guard window == nil, isPlaying else { return }
+        // Holds on to the view until then, so that the player is ended.
+        leaving = Task {
+            try? await Task.sleep(for: Self.absenceAllowed)
+            if !Task.isCancelled {
+                stop()
+            }
         }
     }
 }

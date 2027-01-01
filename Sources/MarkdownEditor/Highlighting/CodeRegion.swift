@@ -53,6 +53,16 @@ final class CodeRegion: Sendable {
         case startsLine
         /// Is where the value of a key or an item of a list begins.
         case startsValue
+        /// Is all of the name of a tag, not the start of a longer one.
+        case wholeName
+    }
+
+    /// Whether the closing mark ends the region wherever it is, along with all that was opened within.
+    enum Binding: Sendable {
+        case none
+        /// Unless a backslash is before it.
+        case unlessEscaped
+        case always
     }
 
     let open: CodePattern
@@ -67,16 +77,17 @@ final class CodeRegion: Sendable {
     /// Whether, once closed, it goes on where its closing mark begins a later line, with nothing but blanks and
     /// comments between.
     let isResumable: Bool
-    /// Whether its closing mark ends it wherever it is, along with all that was opened within.
-    let isBinding: Bool
+    let binding: Binding
     /// Whether, still open, it ends before a line indented no further than the one it opened on.
     let needsIndent: Bool
+    /// What starts once it has closed, unless a `/` came right before the closing mark.
+    let body: CodeRegion?
 
     init(
         _ open: CodePattern, _ close: CodePattern?, nested: CodePattern? = nil, _ kind: CodeToken.Kind?,
         _ content: Content = .text(), when condition: Condition = .none, spansLines: Bool = false,
-        isResumable: Bool = false, isBinding: Bool = false,
-        needsIndent: Bool = false
+        isResumable: Bool = false, binding: Binding = .none,
+        needsIndent: Bool = false, then body: CodeRegion? = nil
     ) {
         self.open = open
         self.close = close
@@ -86,8 +97,9 @@ final class CodeRegion: Sendable {
         self.condition = condition
         self.spansLines = spansLines
         self.isResumable = isResumable
-        self.isBinding = isBinding
+        self.binding = binding
         self.needsIndent = needsIndent
+        self.body = body
     }
 
     /// A token that is nothing but its opening mark, so nothing goes on within it.
@@ -99,6 +111,11 @@ final class CodeRegion: Sendable {
 
     var isArithmetic: Bool {
         if case .arithmetic = content { true } else { false }
+    }
+
+    /// What code directly in the region is written in, going by the language around it.
+    func language(within outer: CodeLanguage) -> CodeLanguage {
+        if case .code(let other?) = content { other } else { outer }
     }
 
     func closes(at index: Int, in line: ArraySlice<UInt16>) -> Bool {
@@ -130,6 +147,8 @@ final class CodeRegion: Sendable {
             return line[..<index].allSatisfy(\.isBlank) && unit(next)?.isLetter == true
         case .startsValue:
             return isValueStart(index, in: line)
+        case .wholeName:
+            return unit(next).map { $0.isBlank || $0 == .init(ascii: ">") || $0 == .init(ascii: "/") } ?? true
         case .dollarTagOrName:
             return learnedClose(openingAt: index, in: line) != nil && !isName(at: index, in: line)
         case .single:
@@ -139,8 +158,7 @@ final class CodeRegion: Sendable {
             if unit(next) == .backslash { return true }
             return close?.units.first.map { unit(next + 1) == $0 || unit(next + 2) == $0 && UTF16.isLeadSurrogate(line[next]) } ?? false
         case .regularExpression:
-            let before = line[..<index].last { !$0.isBlank }
-            guard before.map({ "(,=:[!&|?{};+*%~^>".utf16.contains($0) }) ?? true else { return false }
+            guard isExpressionStart(index, in: line) else { return false }
             guard let first = unit(next), !first.isBlank, first != .init(ascii: ">") else { return false }
             return line[next...].contains(open.units[0])
         case .name:
@@ -190,7 +208,7 @@ final class CodeRegion: Sendable {
             guard tag.first?.isDigit != true, line[tag.endIndex...].first == open.units[0] else { return nil }
             return (CodePattern(units: open.units + tag + open.units), tag.endIndex + 1)
         case .none, .apartFromWords, .single, .character, .regularExpression, .name, .bracketedName, .doubled,
-             .shellComment, .caseStatement, .startsLine, .startsValue:
+             .shellComment, .caseStatement, .startsLine, .startsValue, .wholeName:
             return nil
         }
     }
@@ -218,6 +236,22 @@ final class CodeRegion: Sendable {
     private func word(endingBefore index: Int, in line: ArraySlice<UInt16>) -> String {
         let before = line[..<index].reversed().drop { $0.isBlank }
         return String(decoding: before.prefix { $0.isWordPart }.reversed(), as: UTF16.self)
+    }
+
+    private static let wordsBeforeExpression: Set<String> = [
+        "await", "case", "default", "delete", "do", "else", "extends", "instanceof", "new", "return", "throw",
+        "typeof", "void", "yield",
+    ]
+
+    /// Whether an expression of JavaScript can start at `index`, going by what is before it on the line.
+    private func isExpressionStart(_ index: Int, in line: ArraySlice<UInt16>) -> Bool {
+        guard let last = line[..<index].lastIndex(where: { !$0.isBlank }) else { return true }
+        if "(,=:[!&|?{};+*%~^>".utf16.contains(line[last]) { return true }
+        let word = word(endingBefore: index, in: line)
+        guard Self.wordsBeforeExpression.contains(word) else { return false }
+        // As the name of a property, any of these is a value like another.
+        let start = last + 1 - word.utf16.count
+        return start == line.startIndex || !".#".utf16.contains(line[start - 1])
     }
 
     private func isCommandStart(_ index: Int, in line: ArraySlice<UInt16>) -> Bool {

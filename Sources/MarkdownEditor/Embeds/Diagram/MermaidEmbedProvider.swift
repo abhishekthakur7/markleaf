@@ -11,8 +11,7 @@ struct MermaidEmbedProvider: EmbedProvider {
 
     func makeAttachment(for block: Block, source: String, context: EmbedContext) -> EmbedAttachment? {
         guard case .codeBlock(let code) = block.kind else { return nil }
-        let local = NSRange(location: code.contentRange.location - block.range.location, length: code.contentRange.length)
-        return DiagramAttachment(source: (source as NSString).substring(with: local))
+        return DiagramAttachment(source: block.fencedCode(code, in: source))
     }
 
     func estimatedHeight(of block: Block, in theme: Theme, pageWidth: CGFloat) -> CGFloat {

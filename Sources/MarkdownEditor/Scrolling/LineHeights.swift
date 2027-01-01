@@ -52,10 +52,27 @@ struct LineHeights {
     mutating func setHeight(_ height: CGFloat, ofLineAt offset: Int) {
         let index = find { $0.length <= offset }.index
         guard entries.indices.contains(index) else { return }
+        setHeight(height, at: index)
+    }
+
+    private mutating func setHeight(_ height: CGFloat, at index: Int) {
         let change = Double(Float(height)) - Double(entries[index].height)
         entries[index].height = Float(height)
         sums[index / Self.entriesPerSum].height += change
         total += change
+    }
+
+    /// Gives the lines that `range` touches the heights that `estimate` has for them, in place of what
+    /// was known. `estimate` gets the whole range of those lines.
+    mutating func estimateAgain(_ range: NSRange, with estimate: (NSRange) -> [Line]) {
+        let first = find { $0.length <= range.location }
+        let last = find { $0.length <= range.upperBound }
+        guard entries.indices.contains(last.index) else { return }
+        let end = last.start.length + Int(entries[last.index].length)
+        let lines = estimate(NSRange(location: first.start.length, length: end - first.start.length))
+        for (index, line) in zip(first.index..<entries.count, lines) {
+            setHeight(line.height, at: index)
+        }
     }
 
     /// Replaces the lines that `range` touches. `makeLines` gets the whole range that those lines

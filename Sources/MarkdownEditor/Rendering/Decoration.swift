@@ -14,7 +14,7 @@ struct Decoration: Equatable {
 
     /// The part of a quote's bar that is beside one of its lines.
     struct BarPart: Equatable {
-        /// From the side of the column.
+        /// From the side of the column that the text starts at.
         var x: CGFloat
         var isTop: Bool
         var isBottom: Bool
@@ -25,12 +25,14 @@ struct Decoration: Equatable {
         var kind: ListMarker.Kind
         /// Takes the place of the bullet or number. Its range is from the start of the line.
         var checkbox: Checkbox?
-        /// From the side of the column to the text of the item.
+        /// From the side of the column that the text starts at to the text of the item.
         var textStart: CGFloat
     }
 
     var box: BoxPart?
     var quoteBars: [BarPart] = []
+    /// Whether the text starts at the right, so that bars and markers are on that side of it.
+    var isRightToLeft = false
     var markers: [Marker] = []
     /// Whether the line shows an embed or the edge of a box, so that there is no text to set markers beside.
     var hasNoText = false

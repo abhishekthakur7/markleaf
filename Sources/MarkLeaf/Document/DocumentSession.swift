@@ -13,13 +13,26 @@ enum PageNotice: Equatable {
 @MainActor
 @Observable
 final class DocumentSession {
-    typealias Read = @Sendable (URL) async throws -> (file: DocumentFile, text: String)
+    /// What the text on screen has that the file does not.
+    private enum Changes {
+        case none
+        /// The reader has neither saved them nor given them up.
+        case unsaved
+        /// The reader gave them up, and the text holding them is still on screen. Typing makes them
+        /// `unsaved` again, along with what is typed.
+        case givenUp
+    }
+
+    typealias Contents = (file: DocumentFile, text: String)
+    typealias Read = @Sendable (URL) async throws -> Contents
 
     let documentController = DocumentViewController()
     private var file: DocumentFile?
     private(set) var isEditing = false
-    private(set) var hasUnsavedChanges = false
+    private var changes = Changes.none
     var errorMessage: String?
+    /// Brings up the window the document is shown in, which the reader may have closed.
+    @ObservationIgnored var showWindow: () -> Void = {}
     /// The file asked for last, until it is shown or given up.
     private var pendingOpen: (name: String, isSlow: Bool)?
     private let prompts: any ReaderPrompts
@@ -28,28 +41,40 @@ final class DocumentSession {
     private let patience: Duration
     @ObservationIgnored private var waiting: Task<Void, Never>?
     @ObservationIgnored private var isAsking = false
+    @ObservationIgnored private var awaitingAnswer: CheckedContinuation<Void, Never>?
+    @ObservationIgnored private var savesMade = 0
     @ObservationIgnored private var requestedURL: URL?
     @ObservationIgnored private var opening: Task<Void, Never>?
-    /// From here until it ends, the text on screen may be the next file's while `fileURL` still names
-    /// the last one.
+    /// The read `opening` is waiting for. Finishing it ends the wait, and what is read is dropped.
+    @ObservationIgnored private var awaitedRead: AsyncStream<Result<Contents, any Error>>.Continuation?
+    /// Set while the document is being taken away. The text on screen may then be the next file's
+    /// while `fileURL` still names the last one.
     @ObservationIgnored private var isReplacing = false
-    /// Set while the text on screen holds edits that the reader has given up.
-    @ObservationIgnored private var showsGivenUpEdits = false
 
     init(
         prompts: any ReaderPrompts = AlertPrompts(),
         patience: Duration = .milliseconds(500),
-        read: @escaping Read = { url in try await Task.detached { try DocumentFile.read(url) }.value }
+        read: @escaping Read = { url in
+            // A read can stall for as long as a network share does, and others are started
+            // meanwhile, so each takes a thread that may block, not one of the few that tasks share.
+            try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(with: Result { try DocumentFile.read(url) })
+                }
+            }
+        }
     ) {
         self.prompts = prompts
         self.patience = patience
         self.read = read
         documentController.onChange = { [weak self] in
-            self?.hasUnsavedChanges = true
+            self?.changes = .unsaved
         }
     }
 
     var fileURL: URL? { file?.url }
+
+    var hasUnsavedChanges: Bool { file != nil && changes == .unsaved }
 
     var title: String {
         guard let file else { return "MarkLeaf" }
@@ -63,23 +88,34 @@ final class DocumentSession {
         return file == nil ? .noDocument : nil
     }
 
-    /// Shows the file at `url`, unless another is asked for before it is shown.
+    /// Shows the file at `url` in the window, unless another is asked for before it is shown. This is
+    /// for an open the reader asks for, and returns once the file or the reason against it is on screen.
     func open(_ url: URL) async {
+        showWindow()
+        await request(url).value
+        // It may have been closed while the file was on its way.
+        showWindow()
+    }
+
+    /// Has `url` take the document's place. The task returned ends when no file is left on its way.
+    @discardableResult
+    private func request(_ url: URL) -> Task<Void, Never> {
         requestedURL = url
+        awaitedRead?.finish()
         pendingOpen = (url.lastPathComponent, pendingOpen?.isSlow ?? false)
-        if opening == nil {
-            startWaiting()
-            opening = Task {
-                while let url = requestedURL {
-                    requestedURL = nil
-                    await replaceDocument(with: url)
-                }
-                opening = nil
-                waiting?.cancel()
-                pendingOpen = nil
+        if let opening { return opening }
+        startWaiting()
+        let task = Task {
+            while let url = requestedURL {
+                requestedURL = nil
+                await replaceDocument(with: url)
             }
+            opening = nil
+            waiting?.cancel()
+            pendingOpen = nil
         }
-        await opening?.value
+        opening = task
+        return task
     }
 
     private func startWaiting() {
@@ -100,14 +136,10 @@ final class DocumentSession {
     /// Like `mayDiscardDocument`, for closing the window. The app can go on running without it, so
     /// edits given up are also taken out of the document.
     func mayCloseWindow() -> Bool {
-        let isEdited = hasUnsavedChanges
         let choice = settleUnsavedChanges()
-        if isEdited, choice == .discard, let fileURL {
-            showsGivenUpEdits = true
-            // A file already being opened takes those edits with it.
-            if opening == nil {
-                Task { await open(fileURL) }
-            }
+        // A file already being opened takes those edits with it.
+        if changes == .givenUp, let fileURL, opening == nil {
+            request(fileURL)
         }
         return choice != .cancel
     }
@@ -123,18 +155,21 @@ final class DocumentSession {
             case .cancel:
                 return .cancel
             case .discard:
-                hasUnsavedChanges = false
+                changes = .givenUp
                 return .discard
             }
         }
     }
 
-    /// Quitting, opening or saving can be asked for while a question is up, and is refused.
+    /// Quitting or saving can be asked for while a question is up, and is refused. A file asked for
+    /// meanwhile waits for the answer.
     private func askingAlone<Answer>(otherwise refusal: Answer, _ ask: () -> Answer) -> Answer {
         guard !isAsking else { return refusal }
         isAsking = true
         defer {
             isAsking = false
+            awaitingAnswer?.resume()
+            awaitingAnswer = nil
             // The time the reader took to answer is not time the open has kept them waiting.
             if opening != nil {
                 startWaiting()
@@ -143,49 +178,82 @@ final class DocumentSession {
         return ask()
     }
 
+    private func readUnlessSuperseded(_ url: URL) async -> Result<Contents, any Error>? {
+        let (results, arrival) = AsyncStream.makeStream(of: Result<Contents, any Error>.self)
+        awaitedRead = arrival
+        defer { awaitedRead = nil }
+        Task { [read] in
+            do {
+                arrival.yield(.success(try await read(url)))
+            } catch {
+                arrival.yield(.failure(error))
+            }
+            arrival.finish()
+        }
+        for await result in results {
+            return result
+        }
+        return nil
+    }
+
     private func replaceDocument(with url: URL) async {
-        let next: (file: DocumentFile, text: String)
+        let savesBefore = savesMade
+        guard let result = await readUnlessSuperseded(url) else { return }
+        // A question that is up is about the document this file is to replace.
+        while isAsking {
+            await withCheckedContinuation { awaitingAnswer = $0 }
+        }
+        // A read that has arrived can have been superseded too.
+        guard requestedURL == nil else { return }
+        let next: Contents
         do {
-            next = try await read(url)
+            next = try result.get()
         } catch {
             errorMessage = error.localizedDescription
             // Better no document than one that passes given up edits off as its own.
-            if showsGivenUpEdits {
+            if changes == .givenUp {
                 await closeDocument()
             }
             return
         }
-        guard requestedURL == nil else { return }
-        switch settleUnsavedChanges() {
-        case .cancel:
-            return
-        case .save:
-            // Saving may have written to the file that was read.
-            requestedURL = requestedURL ?? url
-            return
-        case .discard:
-            break
-        }
-        isReplacing = true
-        defer { isReplacing = false }
-        // A long document takes a while to leave editing, and can be typed into until it has.
-        await documentController.setPresentation(.reading)
-        guard !hasUnsavedChanges else {
-            await documentController.setPresentation(isEditing ? .editing : .reading)
+        guard settleUnsavedChanges() != .cancel else { return }
+        // Saving, whether just now or while the file was on its way, may have written to it.
+        guard savesMade == savesBefore else {
             requestedURL = requestedURL ?? url
             return
         }
-        isEditing = false
-        await documentController.load(text: next.text, baseURL: url.deletingLastPathComponent())
-        file = next.file
-        showsGivenUpEdits = false
+        let isShown = await takeDocumentAway {
+            await documentController.load(text: next.text, baseURL: url.deletingLastPathComponent())
+            file = next.file
+            changes = .none
+        }
+        if !isShown {
+            requestedURL = requestedURL ?? url
+        }
     }
 
     private func closeDocument() async {
-        file = nil
+        await takeDocumentAway {
+            file = nil
+            changes = .none
+            await documentController.load(text: "", baseURL: nil)
+        }
+    }
+
+    /// Leaves editing and has `replace` put something else in the document's place. A long document
+    /// takes a while to leave editing and can be typed into until it has, in which case it stays.
+    @discardableResult
+    private func takeDocumentAway(_ replace: () async -> Void) async -> Bool {
+        isReplacing = true
+        defer { isReplacing = false }
+        await documentController.setPresentation(.reading)
+        guard !hasUnsavedChanges else {
+            await documentController.setPresentation(isEditing ? .editing : .reading)
+            return false
+        }
         isEditing = false
-        showsGivenUpEdits = false
-        await documentController.load(text: "", baseURL: nil)
+        await replace()
+        return true
     }
 
     func setEditing(_ editing: Bool) async {
@@ -199,7 +267,7 @@ final class DocumentSession {
     }
 
     func save() {
-        guard !isReplacing else { return }
+        guard !isReplacing, hasUnsavedChanges else { return }
         _ = askingAlone(otherwise: false, write)
     }
 
@@ -208,7 +276,7 @@ final class DocumentSession {
         var accepted: DocumentFile.Hazards = []
         // The file can meet with another hazard while the question is up.
         while case let hazards = target.hazards, !hazards.isSubset(of: accepted) {
-            // A file that was already being read can replace the document while the question is up.
+            // The document may already be on its way out when the question is answered.
             guard prompts.savesAnyway(target.name, despite: hazards), !isReplacing, target == file else { return false }
             accepted.formUnion(hazards)
         }
@@ -219,7 +287,8 @@ final class DocumentSession {
             return false
         }
         file = target
-        hasUnsavedChanges = false
+        changes = .none
+        savesMade += 1
         return true
     }
 }

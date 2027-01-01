@@ -253,6 +253,88 @@ private final class AskedMargin {
         #expect(document.topCharacterOffset == place)
     }
 
+    /// Taller than the view, however it is shown.
+    private static let tallParagraph = String(repeating: "Many more words of one long paragraph. ", count: 200)
+
+    /// The line at the top of `pane`, and how far into it the view starts as a part of its height.
+    private func place(in pane: MarkdownPane) throws -> (offset: Int, depth: CGFloat, height: CGFloat) {
+        let offset = pane.currentTopLineOffset
+        let location = try #require(pane.textView.textContentStorage?.location(at: offset))
+        let frame = try #require(pane.textView.textLayoutManager?.textLayoutFragment(for: location)).layoutFragmentFrame
+        let top = pane.viewport.openRect.minY - pane.textView.textContainerOrigin.y
+        return (offset, (top - frame.minY) / frame.height, frame.height)
+    }
+
+    @Test(arguments: [EditorMode.live, .source])
+    func togglingKeepsThePlaceWithinATallLine(mode: EditorMode) async throws {
+        let text = "\(Self.mixedDocument)\n\(Self.tallParagraph)\n\n\(Self.mixedDocument)"
+        let document = await openDocument(text, liveEditLineLimit: mode == .source ? 1 : nil)
+        let controller = document.controller
+        document.scrollToCharacter(offset(of: Self.tallParagraph, in: text))
+        document.renderNow()
+        document.scroll(toY: document.scrollOffset + document.height(ofLineAt: document.topCharacterOffset) / 2)
+        document.renderNow()
+        let start = try place(in: controller.primary)
+        #expect(start.offset == offset(of: Self.tallParagraph, in: text))
+
+        func expectTheSamePlace(in pane: MarkdownPane) throws {
+            let now = try place(in: pane)
+            #expect(now.offset == start.offset)
+            #expect(abs(now.depth - start.depth) * now.height < 1)
+        }
+
+        for presentation in [DocumentViewController.Presentation.editing, .reading] {
+            await controller.setPresentation(presentation)
+            // The preview is scrolled along with the source a turn later.
+            try await document.settle()
+            try expectTheSamePlace(in: controller.primary)
+            if let preview = controller.preview {
+                try expectTheSamePlace(in: preview)
+            }
+        }
+    }
+
+    @Test func leavingTheEditorKeepsScrollingDoneWhileThePreviewCatchesUp() async {
+        let text = Self.mixedDocument
+        let document = await openDocument(text, mode: .source)
+        let target = offset(of: "## Section 90\n", in: text)
+        document.placeCaret(at: 0)
+        document.type("new ")
+        let preview = document.controller.preview
+        preview?.onReparse = { [weak preview] _, _, _ in
+            preview?.onReparse = nil
+            DispatchQueue.main.async { document.scrollToCharacter(target + "new ".count) }
+        }
+
+        await document.controller.setPresentation(.reading)
+        document.renderNow()
+        #expect(document.topCharacterOffset == target + "new ".count)
+    }
+
+    /// With a last line taller than the view, alone or after parts whose height is only estimated.
+    @Test(arguments: ["", unevenDocument(sections: 100) + "\n"])
+    func draggingTheScrollKnobToTheBottomShowsTheEnd(before: String) async throws {
+        let document = await openDocument(before + Self.tallParagraph)
+        let pane = document.controller.primary
+        let scroller = try #require(pane.scrollView.verticalScroller as? DocumentScroller)
+        func drag(to value: Double) -> (above: CGFloat, below: CGFloat) {
+            scroller.onMove?(value)
+            document.renderNow()
+            let shown = pane.viewport.openRect
+            return (shown.minY, pane.textView.frame.height - shown.maxY)
+        }
+
+        let nearEnd = drag(to: 0.999)
+        let end = drag(to: 1)
+        #expect(abs(end.below) < 1)
+        // A thousandth of the travel is about that much of the document.
+        let travelled = end.above - nearEnd.above
+        #expect(travelled < 0.0012 * document.layoutEntireDocument())
+        #expect(scroller.doubleValue > 0.999)
+        #expect(drag(to: 0).above == 0)
+        #expect(scroller.doubleValue == 0)
+    }
+
     /// Reflowing moves text far down a long document a long way from where it was, and at its end a
     /// wider or taller window cannot keep the same text at the top until it is made smaller again.
     @Test(arguments: [0.5, 1])

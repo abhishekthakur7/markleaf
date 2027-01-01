@@ -7,33 +7,7 @@
   #out { position: absolute; left: 0; top: 0; }
   #out svg { display: block; }
 </style>
-<script>
-  let sequence = 0;
-
-  async function renderMermaid(source, configuration) {
-    const { default: mermaid } = await import("./mermaid/mermaid.esm.min.mjs");
-    mermaid.initialize({
-      startOnLoad: false,
-      securityLevel: "strict",
-      ...configuration,
-    });
-    const out = document.getElementById("out");
-    try {
-      const { svg } = await mermaid.render("diagram" + sequence++, source);
-      out.innerHTML = svg;
-    } finally {
-      document.querySelectorAll("body > :not(#out)").forEach((node) => node.remove());
-    }
-    const element = out.querySelector("svg");
-    const box = element.viewBox.baseVal;
-    const width = Math.ceil(box.width);
-    const height = Math.ceil(box.height);
-    element.setAttribute("width", width);
-    element.setAttribute("height", height);
-    element.style.maxWidth = "none";
-    return [width, height];
-  }
-</script>
+<script src="diagram.js"></script>
 </head>
 <body><div id="out"></div></body>
 </html>

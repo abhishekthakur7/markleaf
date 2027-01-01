@@ -143,15 +143,24 @@ final class MarkdownPane: NSObject {
     func apply(_ edits: [TextEdit], reparse: Reparse) {
         guard let storage = textView.textStorage else { return }
         viewport.keepPlace {
+            // Before the text changes, so that the new lines are estimated from the parse of them.
+            let update = parse.take(reparse)
             isApplyingExternalChange = true
             textView.textContentStorage?.performEditingTransaction {
                 for edit in edits {
+                    viewport.textWillChange(edit)
                     storage.replaceCharacters(in: edit.range, with: edit.replacement)
                 }
             }
             isApplyingExternalChange = false
-            parse.replace(with: reparse.document)
-            follow(reparse, covering: edits.count)
+            // The lines of each edit were estimated before the ones after it had put the text where the
+            // parse has it.
+            if edits.count > 1 {
+                for range in edits.writtenRanges {
+                    viewport.estimateHeights(of: range)
+                }
+            }
+            follow(update, covering: edits.count)
             finishEdit()
         }
     }
@@ -203,14 +212,19 @@ final class MarkdownPane: NSObject {
     }
 
     /// Takes in what a reparse changed. It is drawn once the edit is finished.
-    private func follow(_ reparse: Reparse, covering edits: Int) {
+    private func follow(_ update: ParseUpdate, covering edits: Int) {
         guard let storage = textView.textStorage else { return }
+        let reparse = update.reparse
         hasUnfinishedEdit = true
+        if let reshaped = update.reshaped {
+            viewport.estimateHeights(of: reshaped)
+        }
         embeds.update(for: reparse, text: storage.mutableString)
         onReparse?(reparse, edits, storage.mutableString)
         // Without a block that changed, one may be gone from between two others.
         let changed = reparse.document.rangeWithSpacing(
-            around: reparse.changedRange ?? NSRange(location: reparse.change.range.location, length: 0)
+            around: reparse.changedRange ?? NSRange(location: reparse.change.range.location, length: 0),
+            of: storage.mutableString
         )
         invalidateWhenEditIsFinished(changed)
     }
@@ -243,6 +257,7 @@ final class MarkdownPane: NSObject {
         applyTheme()
         textView.appearanceDidChange = { [weak self] in self?.appearanceDidChange() }
         textView.takesClick = { [weak self] in self?.toggleCheckbox(at: $0) ?? false }
+        textView.willScrollRangeToVisible = { [weak self] in self?.findBarWillShow($0) }
 
         embeds.visibleRange = { [weak self] in
             guard let self, mode != .source else { return nil }
@@ -285,6 +300,10 @@ final class MarkdownPane: NSObject {
 
     private func viewDidResize() {
         viewport.keepPlaceThroughReflow { fitToWidth() }
+        // The find bar coming or going is one of these.
+        if reveal.match != nil, !scrollView.isFindBarVisible {
+            revealMatch(nil)
+        }
     }
 
     private func applyTheme() {
@@ -300,9 +319,12 @@ final class MarkdownPane: NSObject {
         let isEditable = mode != .read
         // A find bar goes on offering Replace once the text can no longer be edited, until it is reopened.
         let reopensFindBar = !isEditable && textView.isEditable && scrollView.isFindBarVisible
+        let match = reveal.match
         if reopensFindBar { performFind(.hideFindInterface) }
         textView.isEditable = isEditable
         if reopensFindBar { performFind(.showFindInterface) }
+        // Reopened for its buttons, the bar is still on the same match.
+        reveal.match = match
         fitToWidth()
     }
 
@@ -361,6 +383,32 @@ final class MarkdownPane: NSObject {
         }
     }
 
+    /// The find bar scrolls to each match that it shows. Typing scrolls to the caret, which is empty.
+    private func findBarWillShow(_ range: NSRange) {
+        guard mode != .source, range.length > 0, scrollView.isFindBarVisible else { return }
+        revealMatch(isOutOfSight(range) ? range : nil)
+    }
+
+    /// Whether any of `range` is in syntax that is hidden, or in a block that an embed stands for.
+    private func isOutOfSight(_ range: NSRange) -> Bool {
+        document.blocks(overlapping: range).contains { block in
+            embeds.attachment(forBlockAt: block.range.location) != nil
+                || block.hiddenRanges.contains { NSIntersectionRange($0, range).length > 0 }
+        }
+    }
+
+    private func revealMatch(_ match: NSRange?) {
+        let top = viewport.currentTopLineOffset
+        reveal.match = match
+        updateReveal()
+        // A line that an embed takes the place of again has no room of its own, so the place is the embed's.
+        if let block = document.blocks(overlapping: NSRange(location: top, length: 1)).first,
+           block.range.location < top, !reveal.includes(block),
+           embeds.attachment(forBlockAt: block.range.location) != nil {
+            viewport.scrollToCharacter(block.range.location)
+        }
+    }
+
     private func invalidateDisplay() {
         invalidateDisplay(NSRange(location: 0, length: textView.textStorage?.length ?? 0))
     }
@@ -381,6 +429,9 @@ final class MarkdownPane: NSObject {
 
     private func estimateLines(in range: NSRange) -> [LineHeights.Line] {
         guard let text = textView.textStorage?.mutableString, let container = textView.textContainer else { return [] }
+        if range.length == text.length {
+            parse.heightsWereEstimated()
+        }
         return styler.estimatedLines(in: range, of: text, parsedAs: document, mode: mode, width: container.size.width)
     }
 
@@ -427,14 +478,16 @@ extension MarkdownPane: @preconcurrency NSTextStorageDelegate {
         guard editedMask.contains(.editedCharacters) else { return }
         let replaced = NSRange(location: editedRange.location, length: editedRange.length - delta)
         let change = TextChange(range: replaced, newLength: editedRange.length)
+        // Parsed first, so that the new lines are estimated from the parse of them.
+        let update = !isApplyingExternalChange && mode == .live ? parse.follow(change) : nil
         viewport.textDidChange(change)
         let restyled = styler.textDidChange(change, in: textStorage.mutableString)
-        guard !isApplyingExternalChange else { return }
         reveal.textDidChange(change)
+        guard !isApplyingExternalChange else { return }
 
         let edit = TextEdit(range: replaced, replacement: textStorage.mutableString.substring(with: editedRange))
-        if mode == .live {
-            follow(parse.follow(change), covering: 1)
+        if let update {
+            follow(update, covering: 1)
         } else {
             parse.markOutdated()
             if let restyled {
@@ -461,6 +514,9 @@ extension MarkdownPane: NSTextViewDelegate {
 
     func textViewDidChangeSelection(_ notification: Notification) {
         guard !hasUnfinishedEdit else { return }
+        // A caret moved while editing takes over from the match. Find selects one, if it does, before
+        // it scrolls there.
+        if mode == .live { reveal.match = nil }
         updateReveal()
     }
 }

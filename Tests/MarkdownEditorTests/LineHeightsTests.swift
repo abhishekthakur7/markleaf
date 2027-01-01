@@ -54,9 +54,10 @@ import Testing
                     length: replaced.length + piece.utf16.count - length
                 ))
             }
-            // A line that was only typed in keeps its height until it is measured again.
-            let edited = text.paragraphRange(for: NSRange(location: max(location - 1, 0), length: 0))
-            heights.setHeight(height(ofLineOfLength: edited.length), ofLineAt: edited.location)
+            // A line that was only typed in keeps its height until it is measured or estimated again.
+            let start = max(location - 1, 0)
+            let edited = NSRange(location: start, length: min(location + piece.utf16.count, text.length) - start)
+            heights.estimateAgain(edited) { lines(of: text, in: $0) }
             expectLinesWhereTheyAre()
         }
     }

@@ -149,22 +149,27 @@ public final class DocumentViewController: NSViewController {
         guard newPresentation != presentation else { return }
         presentation = newPresentation
         history.isOffered = newPresentation == .editing
-        let anchor = primary.currentTopLineOffset
+        // Set if the preview is shown or hidden. That changes the width, which reflows the text.
+        var place: TextViewport.ScrollAnchor?
         switch newPresentation {
         case .editing where MarkdownParser.lineCount(of: primary.text) <= liveEditLineLimit:
             primary.setMode(.live)
         case .editing:
+            place = primary.viewport.place
             showPreview()
             primary.setMode(.source)
         case .reading:
             let document = await synchronizer?.finish()
+            // The view can be scrolled until then.
+            if synchronizer != nil { place = primary.viewport.place }
             hidePreview()
             primary.setMode(.read, document: document)
         }
-        // Showing or hiding the preview changes the width, which reflows the text.
-        splitView.layoutSubtreeIfNeeded()
-        primary.scrollToCharacter(anchor)
-        preview?.scrollToCharacter(anchor)
+        if let place {
+            splitView.layoutSubtreeIfNeeded()
+            primary.viewport.show(place)
+            preview?.viewport.show(place)
+        }
         primary.takeKeyboard()
     }
 

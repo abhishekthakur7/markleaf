@@ -2,7 +2,7 @@ extension CodeLanguage {
     private static let byName: [String: CodeLanguage] = {
         let languages = [
             swift, python, javaScript, typeScript, json, shell, c, cPlusPlus, rust, go, html, css, yaml,
-            sql, postgreSQL, sqlite, mySQL,
+            sql, postgreSQL, sqlite, mySQL, xml,
         ]
         return Dictionary(uniqueKeysWithValues: languages.flatMap { language in language.names.map { ($0, language) } })
     }()
@@ -120,7 +120,9 @@ extension CodeLanguage {
         keywords: "false null true",
         colon: .key,
         calls: [],
-        regions: [.string("\""), .lineComment("//"), .blockComment()]
+        // Only JSON5 has `'`. The others have no other use for it, and a stray one must not let a `/*` or `//` in it
+        // grey what follows.
+        regions: [.string("\""), .string("'"), .lineComment("//"), .blockComment()]
     )
 
     private static let shell = CodeLanguage(
@@ -243,18 +245,35 @@ extension CodeLanguage {
         ]
     )
 
-    private static let html = CodeLanguage(
-        ["html", "htm", "xhtml", "xml", "svg"],
-        calls: [],
-        wordParts: "-:",
-        hasNumbers: false,
-        regions: [
-            CodeRegion("<!--", "-->", .comment, spansLines: true),
-            CodeRegion("<script", "</script>", .keyword, .code(javaScript), spansLines: true),
-            CodeRegion("<style", "</style>", .keyword, .code(css), spansLines: true),
-            element("<", ">"), element("</", ">"), element("<!", ">"), element("<?", "?>"),
-        ]
+    private static let html = markup(
+        ["html", "htm", "xhtml", "svg"],
+        regions: [element("script", holding: javaScript), element("style", holding: css)]
     )
+    /// XML gives `script` and `style` no meaning of their own, and in some of it a `style` holds elements.
+    private static let xml = markup(["xml"])
+
+    private static func markup(_ names: [String], regions: [CodeRegion] = []) -> CodeLanguage {
+        CodeLanguage(
+            names,
+            calls: [],
+            wordParts: "-:",
+            hasNumbers: false,
+            regions: regions + [
+                CodeRegion("<!--", "-->", .comment, spansLines: true),
+                element("<", ">"), element("</", ">"), element("<!", ">"), element("<?", "?>"),
+            ]
+        )
+    }
+
+    /// An element whose content is in another language, which only its end tag ends.
+    private static func element(_ name: String, holding language: CodeLanguage) -> CodeRegion {
+        CodeRegion(
+            CodePattern("<" + name), ">", .keyword, .code(tag), when: .wholeName, spansLines: true,
+            then: CodeRegion(
+                "", CodePattern("</\(name)>"), .keyword, .code(language), spansLines: true, binding: .always
+            )
+        )
+    }
 
     private static func element(_ open: CodePattern, _ close: CodePattern) -> CodeRegion {
         CodeRegion(open, close, .keyword, .code(tag), when: .name, spansLines: true)
@@ -390,7 +409,7 @@ extension CodeRegion {
     }
 
     /// A command substitution, which the first backtick ends even within quotes or a comment.
-    fileprivate static let backticks = CodeRegion("`", "`", nil, .code(nil), spansLines: true, isBinding: true)
+    fileprivate static let backticks = CodeRegion("`", "`", nil, .code(nil), spansLines: true, binding: .unlessEscaped)
 
     /// `((` or `$((`, given without the second `(`, which counts as one within.
     fileprivate static func arithmetic(_ open: CodePattern) -> CodeRegion {

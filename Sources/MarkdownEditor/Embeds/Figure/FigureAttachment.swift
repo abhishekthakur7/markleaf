@@ -11,11 +11,15 @@ class FigureAttachment: EmbedAttachment {
     let url: URL?
     /// What the notice calls the picture; `nil` when it has no name worth telling.
     private let name: String?
+    var failureNotice: String { "Could not load \(name ?? "this picture")" }
     private var caption: Caption?
     private var isMissing = false
     /// The state of the file that there was no picture to be had from.
     private var missingVersion: ImageCache.FileVersion?
     private var isLoaded = false
+    private var fittedWidth: CGFloat?
+    /// The one of the views made for this figure that was last set playing.
+    private weak var playingView: FigureView?
     /// Held while the figure is near the view. `nil` when there can be none.
     @MainActor private(set) lazy var heldPicture: HeldPicture? = url.flatMap { self.makeHeldPicture(of: $0) }
 
@@ -53,7 +57,15 @@ class FigureAttachment: EmbedAttachment {
     }
 
     @MainActor override func viewIsNear() {
-        heldPicture?.hold(for: self)
+        heldPicture?.hold(for: self, width: expectedPixelWidth)
+    }
+
+    /// How many pixels wide the picture is going to be shown, before there is a view to say. Until it
+    /// has been laid out, the figure is taken to be as wide as the theme lets it.
+    @MainActor private var expectedPixelWidth: CGFloat {
+        guard let theme = look?.theme else { return 0 }
+        let width = fittedWidth ?? theme.columnWidth + 2 * theme.preferredOutset
+        return pictureSize(fitting: width).width * (NSScreen.main?.backingScaleFactor ?? 2)
     }
 
     @MainActor final override func viewIsFar() {
@@ -95,18 +107,42 @@ class FigureAttachment: EmbedAttachment {
     }
 
     final override func size(fitting width: CGFloat) -> CGSize {
+        fittedWidth = width
         let parts = parts(fitting: width)
         return CGSize(width: width, height: (parts.caption ?? parts.picture).maxY)
     }
 
     @MainActor final override func makeView() -> NSView? {
+        makeFigureView()
+    }
+
+    @MainActor private func makeFigureView() -> FigureView? {
         guard let look else { return nil }
-        let notice = "Could not load \(name ?? "this picture")"
         let picture: NSView = isMissing
-            ? MissingPictureView(notice: notice, theme: look.theme) { [weak self] in self?.loadAgainIfChanged() }
+            ? MissingPictureView(notice: failureNotice, theme: look.theme) { [weak self] in self?.loadAgainIfChanged() }
             : heldPicture.map { makePictureView(of: $0, theme: look.theme) } ?? NSView()
-        let label = [alternativeText, isMissing ? notice : ""].filter { !$0.isEmpty }.joined(separator: ". ")
-        return FigureView(picture: picture, caption: caption, label: label, parts: parts)
+        let label = [alternativeText, isMissing ? failureNotice : ""].filter { !$0.isEmpty }.joined(separator: ". ")
+        let view = FigureView(picture: picture, caption: caption, label: label, parts: parts)
+        (picture as? PosterView)?.onPlay = { [weak self, weak view] in self?.playingView = view }
+        return view
+    }
+
+    /// What is playing goes on when the same text view asks again, as it does when every line is built
+    /// anew. Entering or leaving editing ends it, as does showing the document in another pane.
+    final override func view(in host: NSView?) -> NSView? {
+        guard let host else { return makeView() }
+        let isForEditing = (host as? NSText)?.isEditable == true
+        if let playing = playingView, playing.isPlaying {
+            if playing.host === host, playing.isForEditing == isForEditing, !isMissing, let look {
+                playing.restyle(caption: caption, theme: look.theme)
+                return playing
+            }
+            playing.stop()
+        }
+        let view = makeFigureView()
+        view?.host = host
+        view?.isForEditing = isForEditing
+        return view
     }
 
     /// With the origin at the top left of the figure.

@@ -47,15 +47,15 @@ final class LineStyler {
     func paragraph(
         for range: NSRange, of text: NSString, parsedAs document: ParsedDocument, mode: EditorMode, reveal: SyntaxReveal
     ) -> StyledParagraph {
-        let place = LinePlace(range: range, in: mode == .source ? ParsedDocument() : document)
+        let place = LinePlace(range: range, of: text, parsedAs: mode == .source ? ParsedDocument() : document)
         let block = place.block
-        let showsSyntax = mode == .live && block.map(reveal.includes) ?? false
+        let showsSyntax = mode != .source && block.map(reveal.includes) ?? false
         let embed = block.flatMap { showsSyntax ? nil : embeds.attachment(forBlockAt: $0.range.location) }
         let line = text.substring(with: range)
         // Only a line that would pass for a heading is asked about, which spares reading what is above others.
         let isFencedSource = mode == .source && line.hasPrefix("#")
             && fencedLines.contains(lineAt: range.location, in: text)
-        return ParagraphRenderer(theme: theme, outset: outset).render(ParagraphRenderer.Request(
+        let paragraph = ParagraphRenderer(theme: theme, outset: outset).render(ParagraphRenderer.Request(
             text: line,
             place: place,
             mode: mode,
@@ -64,6 +64,18 @@ final class LineStyler {
             codeTokens: highlighter.tokens(in: range, of: block, text: text),
             isFencedSource: isFencedSource
         ))
+        guard let block, block.quoteDepth > 0, !showsSyntax, isAboveHiddenLine(place, of: text) else { return paragraph }
+        // A quote's bar ends at the last line that has any height, as if that were the last of the block.
+        let rest = NSRange(location: range.location, length: block.range.upperBound - range.location)
+        var decoration = paragraph.decoration
+        decoration.quoteBars = LinePlace(range: rest, of: text, parsedAs: document).quoteBars(in: theme, outset: outset)
+        return StyledParagraph(attributedString: paragraph.attributedString, decoration: decoration)
+    }
+
+    private func isAboveHiddenLine(_ place: LinePlace, of text: NSString) -> Bool {
+        guard case .heading = place.block?.kind, !place.endsBlock else { return false }
+        let next = text.lineRange(for: NSRange(location: place.range.upperBound, length: 0))
+        return place.moved(to: next).isHiddenHeadingLine
     }
 
     /// What draws an element that `paragraph(for:of:parsedAs:mode:reveal:)` made.

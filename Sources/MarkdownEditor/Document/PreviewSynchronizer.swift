@@ -18,6 +18,9 @@ final class PreviewSynchronizer {
     private var worker: Task<Void, Never>?
     private var latest: ParsedDocument
     private let scrollSync = OncePerTurn()
+    /// Whether the source was scrolled while the preview lacked edits, which leaves offsets in the one
+    /// meaning nothing in the other.
+    private var isScrollSyncHeld = false
 
     /// Makes `preview`, which shows what `source` does now and has its embeds until `finish`. The
     /// caller puts it on screen.
@@ -40,7 +43,11 @@ final class PreviewSynchronizer {
     func syncScroll() {
         scrollSync.schedule { [weak self] in
             guard let self else { return }
-            preview.scrollToCharacter(source.currentTopLineOffset)
+            guard worker == nil else {
+                isScrollSyncHeld = true
+                return
+            }
+            preview.viewport.show(source.viewport.place)
         }
     }
 
@@ -66,6 +73,10 @@ final class PreviewSynchronizer {
             latest = reparse.document
         }
         worker = nil
+        if isScrollSyncHeld {
+            isScrollSyncHeld = false
+            syncScroll()
+        }
     }
 
     private static func reparse(_ document: ParsedDocument, after change: TextChange, in text: String) async -> Reparse {

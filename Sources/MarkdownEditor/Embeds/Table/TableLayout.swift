@@ -15,8 +15,9 @@ final class TableLayout {
     let style: TableStyle
     /// The first is the header.
     let rows: [[NSAttributedString]]
+    /// Of what is in the columns, without the gaps.
     private let naturalWidths: [CGFloat]
-    /// What the columns take with every word whole.
+    /// What they take with every word whole.
     private let leastWidths: [CGFloat]
     private var cached: (width: CGFloat, measurement: Measurement)?
 
@@ -43,11 +44,11 @@ final class TableLayout {
         let widestColumn = 20 * style.cell.font.pointSize
         naturalWidths = (0..<columnCount).map { column in
             let widest = rows.map { ceil($0[column].size().width) }.max() ?? 0
-            return min(widest, widestColumn) + Self.gap(before: column, style)
+            return min(widest, widestColumn)
         }
         leastWidths = zip(naturalWidths, 0...).map { natural, column in
             let widestWord = rows.map { Self.widestWord(in: $0[column]) }.max() ?? 0
-            return min(ceil(widestWord) + Self.gap(before: column, style), natural)
+            return min(ceil(widestWord), natural)
         }
     }
 
@@ -61,20 +62,42 @@ final class TableLayout {
         column == 0 ? 0 : style.columnGap
     }
 
-    /// The columns share the whole width in proportion to what is in them. Where that is not enough
-    /// for all of it, text wraps, and words break only when not even they fit.
+    /// The columns share the whole width in proportion to what is in them. Where that is not enough for
+    /// all of it, the widest give way first and their text wraps. Words break only when not even they fit,
+    /// again in the widest columns first.
     private func columnWidths(fitting width: CGFloat) -> [CGFloat] {
-        let natural = naturalWidths.reduce(0, +)
-        let least = leastWidths.reduce(0, +)
-        if natural <= width || natural <= least {
+        let gaps = naturalWidths.indices.map { Self.gap(before: $0, style) }
+        let whole = zip(naturalWidths, gaps).map(+)
+        let natural = whole.reduce(0, +)
+        let room = width - gaps.reduce(0, +)
+        // With no room beside the gaps, they can only shrink along with the rest.
+        if natural <= width || room <= 0 {
             // Only a single column with nothing in it takes no room at all.
-            return natural > 0 ? naturalWidths.map { $0 * width / natural } : [width]
+            return natural > 0 ? whole.map { $0 * width / natural } : [width]
         }
-        if least >= width {
-            return leastWidths.map { $0 * width / least }
+        let contents = leastWidths.reduce(0, +) <= room
+            ? Self.levelled(naturalWidths, above: leastWidths, to: room)
+            : Self.levelled(leastWidths, above: leastWidths.map { _ in 0 }, to: room)
+        return zip(contents, gaps).map(+)
+    }
+
+    /// `widths` brought down to add up to `total` by cutting the widest to one level, none below its floor.
+    /// The floors must add up to no more than that.
+    private static func levelled(_ widths: [CGFloat], above floors: [CGFloat], to total: CGFloat) -> [CGFloat] {
+        func cut(at level: CGFloat) -> [CGFloat] {
+            zip(widths, floors).map { max($1, min($0, level)) }
         }
-        let share = (width - least) / (natural - least)
-        return zip(naturalWidths, leastWidths).map { $1 + ($0 - $1) * share }
+        // Between two of these the sum grows evenly with the level.
+        var below: CGFloat = 0
+        for level in (widths + floors).sorted() {
+            let sum = cut(at: level).reduce(0, +)
+            if sum > total {
+                let sumBelow = cut(at: below).reduce(0, +)
+                return cut(at: below + (level - below) * (total - sumBelow) / (sum - sumBelow))
+            }
+            below = level
+        }
+        return widths
     }
 
     func measure(fitting width: CGFloat) -> Measurement {

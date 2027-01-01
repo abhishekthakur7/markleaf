@@ -32,9 +32,9 @@ struct NodeReader {
                 }
                 leaf.hidden.append(inner.upperBound..<max(outer.upperBound, closingSequenceEnd(after: inner.upperBound)))
             }
-            collectInlines(in: heading, positions, into: &leaf)
+            readInlines(of: heading, positions, into: &leaf)
+            leaf.title = HeadingTitle(lines: lines).utf8Range(from: positions.textStart, on: lineRange, hidden: leaf.hidden)
         }
-        leaf.title = HeadingTitle(lines: lines).utf8Range(on: lineRange, hidden: leaf.hidden)
         return leaf
     }
 
@@ -46,7 +46,7 @@ struct NodeReader {
         var leaf = Leaf(kind: .paragraph)
         leaf.isEmphasised = paragraph.onlyChild?.kind == .emphasis
         if let positions = inlinePositions(in: paragraph, in: containers) {
-            collectInlines(in: paragraph, positions, into: &leaf)
+            readInlines(of: paragraph, positions, into: &leaf)
         }
         return leaf
     }
@@ -135,7 +135,16 @@ struct NodeReader {
 
     // MARK: Inline syntax
 
-    private func collectInlines(in container: SyntaxNode, _ positions: InlinePositions, into leaf: inout Leaf) {
+    private func readInlines(of block: SyntaxNode, _ positions: InlinePositions, into leaf: inout Leaf) {
+        var literal: [Range<Int>] = []
+        collectInlines(in: block, positions, into: &leaf, literal: &literal)
+        hideEscapes(in: positions, outside: leaf.hidden + literal, into: &leaf)
+    }
+
+    /// `literal` gathers where a backslash is a character like any other.
+    private func collectInlines(
+        in container: SyntaxNode, _ positions: InlinePositions, into leaf: inout Leaf, literal: inout [Range<Int>]
+    ) {
         for child in container.children {
             switch child.kind {
             case .emphasis:
@@ -146,12 +155,20 @@ struct NodeReader {
                 addDelimited(child, style: .strikethrough, positions, to: &leaf)
             case .link, .image:
                 addDelimited(child, style: .link(destination: child.destination), positions, to: &leaf)
+                if let range = positions.range(of: child), lines.bytes[range.lowerBound] == UInt8(ascii: "<") {
+                    literal.append(range)
+                }
             case .code:
-                addCode(child, positions, to: &leaf)
+                if let range = positions.range(of: child) {
+                    literal.append(range)
+                    addCode(on: range, to: &leaf)
+                }
+            case .inlineHTML:
+                positions.range(of: child).map { literal.append($0) }
             default:
                 break
             }
-            collectInlines(in: child, positions, into: &leaf)
+            collectInlines(in: child, positions, into: &leaf, literal: &literal)
         }
     }
 
@@ -166,14 +183,38 @@ struct NodeReader {
         leaf.spans.append((inner, style))
     }
 
-    private func addCode(_ node: SyntaxNode, _ positions: InlinePositions, to leaf: inout Leaf) {
-        guard let range = positions.range(of: node) else { return }
+    private func addCode(on range: Range<Int>, to leaf: inout Leaf) {
         let delimiterLength = lines.bytes.runLength(of: UInt8(ascii: "`"), from: range.lowerBound, to: range.upperBound)
         guard range.count > delimiterLength * 2 else { return }
         let inner = (range.lowerBound + delimiterLength)..<(range.upperBound - delimiterLength)
         leaf.hidden.append(range.lowerBound..<inner.lowerBound)
         leaf.hidden.append(inner.upperBound..<range.upperBound)
         leaf.spans.append((inner, .code))
+    }
+
+    /// cmark does not say where the escapes were, so they are found in the text. `excluded` is what
+    /// is literal or hidden already.
+    private func hideEscapes(in positions: InlinePositions, outside excluded: [Range<Int>], into leaf: inout Leaf) {
+        let excluded = excluded.sorted { $0.lowerBound < $1.lowerBound }
+        var passed = 0
+        var excludedEnd = 0
+        for line in positions.textLines {
+            var index = line.startIndex
+            while index + 1 < line.endIndex {
+                guard line[index] == UInt8(ascii: "\\"), line[index + 1].isASCIIPunctuation else {
+                    index += 1
+                    continue
+                }
+                while passed < excluded.count, excluded[passed].lowerBound <= index {
+                    excludedEnd = max(excludedEnd, excluded[passed].upperBound)
+                    passed += 1
+                }
+                if index >= excludedEnd {
+                    leaf.hidden.append(index..<(index + 1))
+                }
+                index += 2
+            }
+        }
     }
 
     // MARK: Block syntax

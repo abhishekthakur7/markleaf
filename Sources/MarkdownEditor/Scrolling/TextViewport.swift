@@ -30,6 +30,8 @@ final class TextViewport {
     private var topLine: TopLine?
     /// What to put back at the top once a change is done.
     private var keptPlace: ScrollAnchor?
+    /// The resize anchor to go with `keptPlace`, unless the text changes.
+    private var keptResizeAnchor: ScrollAnchor?
 
     init(scrollView: PageScrollView, textView: MarkdownTextView) {
         self.scrollView = scrollView
@@ -86,6 +88,21 @@ final class TextViewport {
         restore(ScrollAnchor(offset: offset, distance: offset > 0 ? 0 : -spaceAboveText))
     }
 
+    /// The place being read, for `show` to go back to once the text is set another way, here or in
+    /// another view of it: as far into the top line in proportion to its height. Lays out first.
+    var place: ScrollAnchor? {
+        let last = scrollAnchor()
+        var place = topLine?.resizeAnchor ?? last
+        place?.followsLineHeight = true
+        return place
+    }
+
+    func show(_ place: ScrollAnchor?) {
+        guard let place else { return }
+        restore(place)
+        topLine?.resizeAnchor = place
+    }
+
     /// Puts the top of the view `y` points down the text view, or as near to that as it goes.
     func scroll(toY y: CGFloat) {
         let clipView = scrollView.contentView
@@ -100,13 +117,13 @@ final class TextViewport {
             change()
             return
         }
-        let resizeAnchor = topLine?.resizeAnchor
+        keptResizeAnchor = topLine?.resizeAnchor
         keptPlace = anchor
         change()
         if let place = keptPlace {
             keptPlace = nil
             restore(place)
-            topLine?.resizeAnchor = resizeAnchor
+            topLine?.resizeAnchor = keptResizeAnchor
         }
     }
 
@@ -167,15 +184,21 @@ final class TextViewport {
         keepPlaceThroughReflow(change)
     }
 
+    /// Call before each replacement made in the change that `keepPlace` runs.
+    func textWillChange(_ edit: TextEdit) {
+        guard let place = keptPlace, let text = textView.textStorage?.mutableString else { return }
+        // At the start of the document, what is put there is to be seen.
+        guard place.offset > 0 || place.distance > Self.tolerance - place.margin else { return }
+        keptPlace?.offset = edit.newLocation(ofLineAt: place.offset, in: text)
+    }
+
     /// Call right after every change to the text.
     func textDidChange(_ change: TextChange) {
         topLine?.resizeAnchor = nil
+        keptResizeAnchor = nil
         if let line = topLine, change.range.location < line.offset {
             topLine = change.range.upperBound <= line.offset ? line : nil
             topLine?.offset += change.lengthDelta
-        }
-        if let place = keptPlace, change.range.upperBound <= place.offset {
-            keptPlace?.offset += change.lengthDelta
         }
         guard estimatedWidth == textWidth else {
             estimateHeights()
@@ -184,6 +207,12 @@ final class TextViewport {
         heights.replaceLines(touching: change.range) { lines in
             estimateLines?(NSRange(location: lines.location, length: lines.length + change.lengthDelta)) ?? []
         }
+    }
+
+    /// Call when the blocks of the lines in `range` have changed, which makes their heights out of date
+    /// even where they were measured.
+    func estimateHeights(of range: NSRange) {
+        heights.estimateAgain(range) { estimateLines?($0) ?? [] }
     }
 
     /// Call when lines are to be shown in another way than before.
@@ -198,7 +227,7 @@ final class TextViewport {
 
     // MARK: Place
 
-    private struct ScrollAnchor {
+    struct ScrollAnchor {
         var offset: Int
         /// How far the top of the view is below the top of the anchored line.
         var distance: CGFloat
@@ -374,13 +403,31 @@ final class TextViewport {
     }
 
     private func scroll(toScrollerValue value: Double) {
+        measureLastViewful()
         guard value < 1 else {
-            restore(ScrollAnchor(offset: (textView.textStorage?.length ?? 0) - 1, distance: 0))
+            // Further down the last line than any view goes, so that the end of the document stops it.
+            let last = (textView.textStorage?.length ?? 0) - 1
+            restore(ScrollAnchor(offset: last, distance: .greatestFiniteMagnitude))
             return
         }
         let top = value * (contentHeight - viewHeight) - spaceAboveText
         let line = heights.line(at: top)
         restore(ScrollAnchor(offset: line.offset, distance: top - line.top))
+    }
+
+    /// The knob's travel ends at the real end of the document, so it has to lead there over heights that
+    /// are as real.
+    private func measureLastViewful() {
+        guard let layoutManager = textView.textLayoutManager else { return }
+        var measured: CGFloat = 0
+        layoutManager.enumerateTextLayoutFragments(
+            from: layoutManager.documentRange.endLocation, options: [.reverse, .ensuresLayout]
+        ) { fragment in
+            let height = fragment.layoutFragmentFrame.height
+            heights.setHeight(height, ofLineAt: offset(of: fragment.rangeInElement.location))
+            measured += height
+            return measured < viewHeight
+        }
     }
 
     // MARK: Helpers

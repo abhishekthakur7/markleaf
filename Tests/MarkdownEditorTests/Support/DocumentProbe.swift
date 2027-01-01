@@ -97,6 +97,22 @@ final class DocumentProbe {
         return textView.convert(origin, to: primary.scrollView)
     }
 
+    /// Where the character at `offset` is set in the text, with the top of the line it is on, which
+    /// in a paragraph that wraps need not be the first.
+    func position(ofCharacterAt offset: Int) -> CGPoint? {
+        _ = height(ofLineAt: offset)
+        guard let fragment = fragment(at: offset), let content = primary.textView.textContentStorage else { return nil }
+        let index = offset - content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+        guard let line = fragment.textLineFragments.first(where: { NSLocationInRange(index, $0.characterRange) }) else {
+            return nil
+        }
+        let origin = fragment.layoutFragmentFrame.origin
+        return CGPoint(
+            x: origin.x + line.typographicBounds.minX + line.locationForCharacter(at: index).x,
+            y: origin.y + line.typographicBounds.minY
+        )
+    }
+
     /// Lays the line out first if need be, so that it can be asked of one out of view.
     func height(ofLineAt offset: Int) -> CGFloat {
         if let location = primary.textView.textContentStorage?.location(at: offset) {

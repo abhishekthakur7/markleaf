@@ -15,4 +15,12 @@ struct OutlineRowsTests {
         #expect(outline.id(standingFor: 3, in: shown) == 1)
         #expect(outline.id(standingFor: nil, in: shown) == nil)
     }
+
+    @Test func sectionsWithOneTitleCollapseEachOnItsOwn() {
+        let titles = [(1, "Guide"), (2, "Example"), (3, "Input"), (2, "Example"), (3, "Output")]
+        let outline = OutlineRows(titles.enumerated().map {
+            .init(id: $0, level: $1.0, title: $1.1, location: $0)
+        })
+        #expect(outline.visible(collapsed: [outline.path(of: 3)]).map(\.id) == [0, 1, 2, 3])
+    }
 }

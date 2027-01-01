@@ -3,14 +3,15 @@ import MarkdownEditor
 import SwiftUI
 
 struct OutlineSidebar: NSViewRepresentable {
-    let outline: DocumentOutline
-    let undoTarget: AnyObject
-    let open: (DocumentOutline.Item) -> Void
+    let session: DocumentSession
 
     func makeCoordinator() -> OutlineList {
-        let list = OutlineList(undoTarget: undoTarget, open: open)
-        follow({ [outline] in outline.items }, for: list) { $0.show($1) }
-        follow({ [outline] in outline.currentItemID }, for: list) { $0.mark($1) }
+        let controller = session.documentController
+        let outline = controller.outline
+        let list = OutlineList(undoTarget: controller.undoTarget, open: controller.scroll(to:))
+        follow({ outline.items }, for: list) { $0.show($1) }
+        follow({ outline.currentItemID }, for: list) { $0.mark($1) }
+        follow({ [session] in session.fileURL }, for: list) { $0.belong(to: $1) }
         return list
     }
 
@@ -32,6 +33,8 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     /// The sections not hidden in a collapsed one. They follow the table's header row.
     private var shown: [OutlineRows.Row] = []
     private var collapsed: Set<String> = []
+    /// The file `collapsed` was made in.
+    private var documentURL: URL?
     private var currentID: DocumentOutline.Item.ID?
     /// The section whose row stands for the current one.
     private var markedID: DocumentOutline.Item.ID?
@@ -58,6 +61,18 @@ final class OutlineList: NSObject, NSTableViewDataSource, NSTableViewDelegate {
 
     func show(_ items: [DocumentOutline.Item]) {
         rows = OutlineRows(items)
+        reload()
+    }
+
+    /// Another file's sections start expanded. Its headings can arrive before or after this does.
+    func belong(to url: URL?) {
+        guard url != documentURL else { return }
+        documentURL = url
+        collapsed = []
+        reload()
+    }
+
+    private func reload() {
         shown = rows.visible(collapsed: collapsed)
         updating { tableView.reloadData() }
         mark(currentID)

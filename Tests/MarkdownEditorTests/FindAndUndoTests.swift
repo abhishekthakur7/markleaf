@@ -78,4 +78,71 @@ private func choose(_ action: String, in document: DocumentProbe) -> Bool {
         #expect(scrollView.isFindBarVisible)
         #expect(!offersReplace(in: try #require(scrollView.findBarView)))
     }
+
+    /// With the block that hides the match, which a table does by being drawn as one. Serialized for
+    /// the system's find pasteboard, which each case puts back as it was.
+    @Test(.serialized, arguments: [
+        (EditorMode.read, "| a | b |\n|---|---|\n" + String(repeating: "| 1 | 2 |\n", count: 12) + "| needle | 4 |\n"),
+        (.read, "See [the docs](https://example.com/needle) for more.\n"),
+        (.live, "See [the docs](https://example.com/needle) for more.\n"),
+    ])
+    func findShowsTheSourceOfABlockThatHidesTheMatch(mode: EditorMode, block: String) async throws {
+        let filler = String(repeating: "Filler.\n\n", count: 60)
+        let text = filler + block + "\n" + filler + "A *plain* needle.\n\n" + filler
+        let document = await openDocument(text, mode: mode)
+        var isChanged = false
+        document.controller.onChange = { isChanged = true }
+        let textView = document.controller.primary.textView
+        let match = (text as NSString).range(of: "needle")
+        func isMatchInView() async throws -> Bool {
+            try await document.settle()
+            let onScreen = textView.firstRect(forCharacterRange: match, actualRange: nil)
+            let rect = textView.convert(document.window.convertFromScreen(onScreen), from: nil)
+            return rect.width > 10 && textView.visibleRect.intersects(rect)
+        }
+
+        let pasteboard = NSPasteboard(name: .find)
+        let findString = pasteboard.string(forType: .string)
+        defer {
+            pasteboard.clearContents()
+            if let findString { pasteboard.setString(findString, forType: .string) }
+        }
+        /// As typing in the find bar does.
+        func search(for word: String) throws {
+            func fields(_ view: NSView) -> [NSSearchField] {
+                (view as? NSSearchField).map { [$0] } ?? view.subviews.flatMap(fields)
+            }
+            let bar = try #require(document.controller.primary.scrollView.findBarView)
+            let field = try #require(fields(bar).first)
+            field.stringValue = word
+            NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+            field.sendAction(field.action, to: field.target)
+        }
+
+        document.controller.performFind(.showFindInterface)
+        try search(for: "needle")
+        #expect(await waitUntil { document.displayedText.contains(block) })
+        #expect(try await isMatchInView())
+        #expect(textView.isEditable == (mode == .live))
+
+        document.controller.performFind(.nextMatch)
+        try await document.settle()
+        #expect(!document.displayedText.contains(block))
+        // A match that can be seen leaves its block as it is set.
+        #expect(!document.displayedText.contains("*plain*"))
+        document.controller.performFind(.previousMatch)
+        #expect(try await isMatchInView())
+        // Leaving the editor opens the find bar anew.
+        await document.controller.setPresentation(.reading)
+        #expect(try await isMatchInView())
+
+        // Closed with the top of the view inside the block, which is to stay in view.
+        document.scrollToCharacter((text as NSString).lineRange(for: match).location)
+        document.controller.performFind(.hideFindInterface)
+        try await document.settle()
+        #expect(!document.displayedText.contains(block))
+        #expect(document.topCharacterOffset == offset(of: block, in: text))
+        #expect(!isChanged)
+        #expect(document.controller.text == text)
+    }
 }

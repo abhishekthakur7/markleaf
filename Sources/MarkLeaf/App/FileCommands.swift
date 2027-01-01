@@ -3,9 +3,13 @@ import UniformTypeIdentifiers
 
 /// File ▸ Open, Close and Save.
 struct FileCommands: Commands {
-    let session: DocumentSession
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    private var session: DocumentSession { model.session }
 
     var body: some Commands {
+        let _ = (model.openWindow = openWindow)
         CommandGroup(replacing: .newItem) {
             Button("Open…") { presentOpenPanel() }
                 .keyboardShortcut("o")
@@ -16,7 +20,7 @@ struct FileCommands: Commands {
                 .keyboardShortcut("w")
             Button("Save") { session.save() }
                 .keyboardShortcut("s")
-                .disabled(session.fileURL == nil)
+                .disabled(!session.hasUnsavedChanges)
         }
     }
 

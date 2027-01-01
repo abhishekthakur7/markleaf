@@ -1,6 +1,7 @@
 import AppKit
 import MarkdownEditor
 import Observation
+import SwiftUI
 
 /// What the app holds around its document: the reader's settings, and the controls that change them.
 @MainActor
@@ -9,12 +10,21 @@ final class AppModel {
     let settings: AppSettings
     let session = DocumentSession()
     var showsTypeControls = false
+    /// SwiftUI hands this only to views and commands, so the menus, which are there for as long as
+    /// the app is, leave it here.
+    @ObservationIgnored var openWindow: OpenWindowAction?
     @ObservationIgnored private var appliedIcon: AppSettings.Icon?
     @ObservationIgnored private var appliedAppearance: AppSettings.Appearance?
 
     init(settings: AppSettings) {
         self.settings = settings
         settings.onChange = { [weak self] in self?.applySettings() }
+        session.showWindow = { [weak self] in self?.showMainWindow() }
+    }
+
+    /// Puts the main window on screen, whether it was closed or not.
+    func showMainWindow() {
+        openWindow?(id: MarkLeafApp.mainWindowID)
     }
 
     func applySettings() {

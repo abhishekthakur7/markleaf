@@ -11,19 +11,23 @@ struct DocumentFile: Equatable, Sendable {
     }
 
     let url: URL
+    /// The byte order mark the file was read with, or nothing. It is not part of the text, and goes
+    /// back in front of it in the file.
+    private let byteOrderMark: String
     private var digest: SHA256.Digest
 
     var name: String { url.lastPathComponent }
 
     static func read(_ url: URL) throws -> (file: Self, text: String) {
         let data = try Data(contentsOf: url)
-        guard let text = String(data: data, encoding: .utf8) else {
+        let byteOrderMark = data.starts(with: "\u{FEFF}".utf8) ? "\u{FEFF}" : ""
+        guard let text = String(validating: data.dropFirst(byteOrderMark.utf8.count), as: UTF8.self) else {
             throw CocoaError(.fileReadInapplicableStringEncoding, userInfo: [
                 NSURLErrorKey: url,
                 NSStringEncodingErrorKey: String.Encoding.utf8.rawValue,
             ])
         }
-        return (Self(url: url, digest: SHA256.hash(data: data)), text)
+        return (Self(url: url, byteOrderMark: byteOrderMark, digest: SHA256.hash(data: data)), text)
     }
 
     /// None where the save is refused whatever the reader agreed to.
@@ -44,12 +48,13 @@ struct DocumentFile: Equatable, Sendable {
     mutating func write(_ text: String, accepting accepted: Hazards = []) throws {
         let target = try Self.followingLinks(from: url)
         if let refusal = refusal(toWrite: target) { throw refusal }
+        let contents = byteOrderMark + text
         if FileManager.default.fileExists(atPath: target.path) {
-            try Self.replace(target, with: text, evenIfReadOnly: accepted.contains(.readOnly))
+            try Self.replace(target, with: contents, evenIfReadOnly: accepted.contains(.readOnly))
         } else {
-            try text.write(to: target, atomically: true, encoding: .utf8)
+            try contents.write(to: target, atomically: true, encoding: .utf8)
         }
-        digest = SHA256.hash(data: Data(text.utf8))
+        digest = SHA256.hash(data: Data(contents.utf8))
     }
 
     private func refusal(toWrite target: URL) -> CocoaError? {
@@ -77,7 +82,7 @@ struct DocumentFile: Equatable, Sendable {
 
     /// The new contents are written aside and swapped in, taking over the old file's extended
     /// attributes, creation date, permissions, access list and the flags its owner can set.
-    private static func replace(_ target: URL, with text: String, evenIfReadOnly: Bool) throws {
+    private static func replace(_ target: URL, with contents: String, evenIfReadOnly: Bool) throws {
         let isReadOnly = isDenied(target)
         guard !isReadOnly || evenIfReadOnly else {
             throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: target.path])
@@ -88,7 +93,7 @@ struct DocumentFile: Equatable, Sendable {
         )
         defer { try? files.removeItem(at: folder) }
         let replacement = folder.appendingPathComponent(target.lastPathComponent)
-        try text.write(to: replacement, atomically: true, encoding: .utf8)
+        try contents.write(to: replacement, atomically: true, encoding: .utf8)
         // A read-only file cannot be replaced, so it is writable for as long as that takes.
         let mode = isReadOnly ? status(of: target).map { $0.st_mode & ~S_IFMT } : nil
         if let mode, chmod(target.path, mode | S_IWUSR) != 0 {

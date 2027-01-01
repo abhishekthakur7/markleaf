@@ -6,9 +6,11 @@ struct YouTubeAccess: Sendable {
     var fetch: @Sendable (URL) async -> Data?
     var open: @MainActor @Sendable (URL) -> Void
     /// A view that plays the video in whatever frame it is given. It passes the links followed in it to
-    /// `open`, and calls `onFailure` if the video cannot be played there.
+    /// `open`, and calls `onFailure` if the video cannot be played there, or not any further, saying
+    /// whether it had started to play.
     var player: @MainActor @Sendable (
-        YouTubeVideo, _ open: @escaping @MainActor (URL) -> Void, _ onFailure: @escaping @MainActor () -> Void
+        YouTubeVideo, _ open: @escaping @MainActor (URL) -> Void,
+        _ onFailure: @escaping @MainActor (_ hasPlayed: Bool) -> Void
     ) -> any PlayerView
 
     static let live = YouTubeAccess(

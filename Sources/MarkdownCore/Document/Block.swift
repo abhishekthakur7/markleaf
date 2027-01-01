@@ -4,7 +4,8 @@ public struct Block: Sendable, Equatable {
     public internal(set) var kind: BlockKind
     public internal(set) var range: NSRange
     public let quoteDepth: Int
-    /// Syntax that a rendered view hides: emphasis delimiters, heading markers, fences, link targets.
+    /// Syntax that a rendered view hides: emphasis delimiters, heading markers, fences, link targets,
+    /// backslashes that escape.
     public internal(set) var hiddenRanges: [NSRange]
     private var listFromStart: ListFromBlockStart?
     public internal(set) var spans: [InlineSpan]

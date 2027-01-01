@@ -55,6 +55,18 @@ After the list.
 
 """
 
+private let ledTable = """
+Before.
+
+Results:
+2. a | b
+---|---
+| 1 | 2 |
+
+After.
+
+"""
+
 /// The smallest replacement that turns `old` into `new`.
 private func change(from old: String, to new: String) -> TextChange {
     let before = Array(old.utf16)
@@ -115,21 +127,26 @@ private func replacing(_ target: String, with replacement: String, in source: St
     ("emptying an item", checklist, replacing("1. first", with: "1. ", in: checklist)),
     ("emptying the text", article, ""),
     ("starting from nothing", "", article),
+    ("typing in a sentence above a table", ledTable, replacing("Results", with: "Results *so far*", in: ledTable)),
+    ("typing in a cell of a table below a sentence", ledTable, replacing("| 1 |", with: "| 10 |", in: ledTable)),
+    ("joining a sentence to the table below it", ledTable, replacing("Results:\n", with: "Results:", in: ledTable)),
+    ("typing after a table whose header would start a list on its own", ledTable, replacing("After", with: "After that", in: ledTable)),
     ("text outside ASCII", "héllo 🌍\n\n漢字 text\n\nend\n", "héllo 🌍\n\n漢字 *text*\n\nend\n"),
 ])
 func reparsingGivesWhatParsingAfreshGives(_: String, old: String, new: String) {
     #expect(reparse(from: old, to: new).document == MarkdownParser.parse(new))
 }
 
-@Test func aSmallEditToALongTextParsesOnlyAroundIt() {
-    let old = (1...500).map { "paragraph \($0)\n" }.joined(separator: "\n")
+@Test(arguments: ["", "<!-- a\nb -->\n\n"])
+func aSmallEditToALongTextParsesOnlyAroundIt(opening: String) {
+    let old = opening + (1...500).map { "paragraph \($0)\n" }.joined(separator: "\n")
     let new = replacing("paragraph 250\n", with: "paragraph *250*\n", in: old)
     let result = MarkdownParser.reparse(
         MarkdownParser.parse(old), after: change(from: old, to: new), in: new as NSString, parsingAtMost: 200
     )
     #expect(!result.document.isProvisional)
     let touched = result.changedRange.map { Array(result.document.blocks(overlapping: $0)) }
-    #expect(touched == [result.document.blocks[249]])
+    #expect(touched == [result.document.blocks[result.document.blocks.count - 251]])
 }
 
 // MARK: - Random edits
@@ -151,7 +168,7 @@ private let fragments = [
     "\n", "\n", "\n\n", "\n\n", "# ", "## ", "- ", "  - ", "1. ", "- [ ] ", "[x] ", "+\n", "> ", "    ", "\t",
     "```\n", "```swift\n", "~~~\n", "---\n", "===\n", "| a | b |\n|---|---|\n| 1 | 2 |\n",
     "[ref]: https://example.com\n", "[other]: /url \"title\"\n", "[^1]: a footnote in words\n",
-    "<!-- ", " -->", "<div>\n", "</div>\n", "![alt](pic.png)\n", "é漢 ", "\\", "\\\n", "  \n", "[", "]", ":", "\r\n",
+    "<!-- ", " -->", "~~", "<div>\n", "</div>\n", "![alt](pic.png)\n", "é漢 ", "\\", "\\\n", "  \n", "[", "]", ":", "\r\n",
 ]
 
 private func blocksOutsideChangedRangeOnlyMoved(_ reparse: Reparse, old: ParsedDocument, change: TextChange) -> Bool {

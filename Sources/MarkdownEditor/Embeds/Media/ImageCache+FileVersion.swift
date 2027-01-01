@@ -2,25 +2,34 @@ import Foundation
 
 extension ImageCache {
     /// One state of a file: saving over it makes it another image, and so does anything else that
-    /// changes what can be read from it, such as its permissions.
+    /// changes what can be read from it, such as its permissions. That of a link is the state of what
+    /// it leads to.
     struct FileVersion: Hashable {
         let url: URL
-        let modified: Date?
-        let fileSize: Int?
-        /// Unlike `modified`, this cannot be set back by whoever replaces the file.
-        let attributesModified: Date?
+        private let status: Status?
+
+        private struct Status: Hashable {
+            let device: dev_t
+            let file: ino_t
+            let size: off_t
+            let modified: [Int]
+            /// Unlike `modified`, this cannot be set back by whoever replaces the file.
+            let attributesModified: [Int]
+        }
 
         init(_ url: URL) {
-            // A URL keeps the values it has read until the run loop next turns.
+            // A URL keeps what it has read of its file until the run loop next turns, and whatever
+            // reads the file after this is to see it as it is now.
             var current = url
             current.removeAllCachedResourceValues()
-            let values = try? current.resourceValues(forKeys: [
-                .contentModificationDateKey, .attributeModificationDateKey, .fileSizeKey,
-            ])
             self.url = url
-            modified = values?.contentModificationDate
-            fileSize = values?.fileSize
-            attributesModified = values?.attributeModificationDate
+            status = url.fileStatus.map {
+                Status(
+                    device: $0.st_dev, file: $0.st_ino, size: $0.st_size,
+                    modified: [$0.st_mtimespec.tv_sec, $0.st_mtimespec.tv_nsec],
+                    attributesModified: [$0.st_ctimespec.tv_sec, $0.st_ctimespec.tv_nsec]
+                )
+            }
         }
     }
 }

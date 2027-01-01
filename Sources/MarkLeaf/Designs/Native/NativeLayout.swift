@@ -11,13 +11,8 @@ struct NativeLayout: View {
             get: { model.settings.showsSidebar ? .all : .detailOnly },
             set: { model.settings.showsSidebar = $0 != .detailOnly }
         )) {
-            OutlineSidebar(
-                outline: session.documentController.outline,
-                undoTarget: session.documentController.undoTarget
-            ) {
-                session.documentController.scroll(to: $0)
-            }
-            .navigationSplitViewColumnWidth(min: 180, ideal: 248, max: 360)
+            OutlineSidebar(session: session)
+                .navigationSplitViewColumnWidth(min: 180, ideal: 248, max: 360)
         } detail: {
             DocumentPage(model: model)
                 .toolbar {

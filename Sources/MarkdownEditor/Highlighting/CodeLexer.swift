@@ -92,7 +92,8 @@ struct CodeLexer {
         while index < line.endIndex {
             let part = upToBindingMark(line, from: index, &boundEnd)
             if index == part.endIndex {
-                index += closeBindingRegion()
+                index = closeBindingRegion(at: index, into: &tokens)
+                isContinued = false
             } else if let frame = frames.last, case .text(let escape, let inner) = frame.region.content {
                 index = readText(part, from: index, escape: escape, inner: inner, isContinued: &isContinued, into: &tokens)
             } else if frames.last?.isFormat == true {
@@ -114,23 +115,25 @@ struct CodeLexer {
     /// The line, or what of it comes before the mark that ends a binding region, whatever is open within that.
     /// `end` is where that was last found to be, which holds until reading has passed it.
     private func upToBindingMark(_ line: Line, from start: Int, _ end: inout Int?) -> Line {
-        guard let mark = frames.last(where: \.region.isBinding)?.close else { return line }
+        guard let frame = frames.last(where: { $0.region.binding != .none }), let mark = frame.close
+        else { return line }
         if let end, end >= start { return line[..<end] }
         var index = start
         while index < line.endIndex, !mark.matches(at: index, in: line) {
-            index += line[index] == .backslash ? 2 : 1
+            index += frame.region.binding == .unlessEscaped && line[index] == .backslash ? 2 : 1
         }
         let found = min(index, line.endIndex)
         end = found
         return line[..<found]
     }
 
-    /// Returns how long the closing mark is.
-    private mutating func closeBindingRegion() -> Int {
-        guard let index = frames.lastIndex(where: \.region.isBinding) else { return 0 }
-        let length = frames[index].close?.units.count ?? 0
+    /// Returns where the closing mark at `start` ends.
+    private mutating func closeBindingRegion(at start: Int, into tokens: inout [CodeToken]?) -> Int {
+        guard let index = frames.lastIndex(where: { $0.region.binding != .none }) else { return start }
+        let end = start + (frames[index].close?.units.count ?? 0)
+        add(frames[index].region.kind, start..<end, to: &tokens)
         frames.removeSubrange(index...)
-        return length
+        return end
     }
 
     /// The closing word closes it by itself, or with the closing mark of the code around right after it, as in
@@ -249,6 +252,9 @@ struct CodeLexer {
                     if frames[frames.count - 1].depth == 0 {
                         frames.removeLast()
                         add(region.kind, index..<end, to: &tokens)
+                        if let body = region.body, line[..<index].last != .init(ascii: "/") {
+                            frames.append(Frame(region: body, language: body.language(within: language)))
+                        }
                         return end
                     }
                     frames[frames.count - 1].depth -= 1
@@ -340,11 +346,7 @@ struct CodeLexer {
     private mutating func open(
         _ region: CodeRegion, at index: Int, in line: Line, within language: CodeLanguage, into tokens: inout [CodeToken]?
     ) -> Int {
-        var inner = language
-        if case .code(let other?) = region.content {
-            inner = other
-        }
-        var frame = Frame(region: region, language: inner)
+        var frame = Frame(region: region, language: region.language(within: language))
         var end = index + region.open.units.count
         if region.needsIndent {
             frame.indent = indent(of: line) ?? 0

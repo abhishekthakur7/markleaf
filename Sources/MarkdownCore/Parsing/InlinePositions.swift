@@ -42,6 +42,12 @@ struct InlinePositions {
         }
     }
 
+    /// Where the block's own text starts, past any link definitions it opens with.
+    var textStart: Int { textStart(ofLine: countedLines[0]) }
+
+    /// The block's own text as it is in the source, line by line. The indices are byte offsets.
+    var textLines: some Sequence<ArraySlice<UInt8>> { (countedLines[0]...lastLine).lazy.map(text(ofLine:)) }
+
     /// The bytes `node` occupies. A code span includes its backticks.
     func range(of node: SyntaxNode) -> Range<Int>? {
         guard let reported = node.range else { return nil }
@@ -125,9 +131,11 @@ struct InlinePositions {
 
     /// How many of the block's lines hold link definitions rather than its text.
     private func definitionLineCount(in block: SyntaxNode) -> Int {
-        guard let first = text(ofLine: firstLine).first, first == UInt8(ascii: "[") || first == UInt8(ascii: "^") else {
-            return 0
-        }
+        // cmark never completes a paragraph split off a table, so what looks like a definition there
+        // stays text.
+        guard !block.isSplitFromTable,
+              let first = text(ofLine: firstLine).first, first == UInt8(ascii: "[") || first == UInt8(ascii: "^")
+        else { return 0 }
         // A heading over several lines ends with its underline.
         let textLines = firstLine...(block.kind == .heading ? lastLine - 1 : lastLine)
         let count = LeadingLinkDefinitions.lineCount(

@@ -62,4 +62,49 @@ struct OpeningTests {
         #expect(desk.session.pageNotice == nil)
         #expect(desk.session.fileURL == second)
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [Outcome.shown, .failed])
+    func aLaterRequestDoesNotWaitForAnEarlierRead(earlier: Outcome) async throws {
+        let desk = try Desk()
+        let first = try desk.file("first.md", "one"), second = try desk.file("second.md", "two")
+        if earlier == .failed { try Data([0xFF]).write(to: first) }
+        desk.disk.held = ["first.md"]
+        let opening = Task { await desk.session.open(first) }
+        let firstReader = await desk.disk.reader(of: "first.md")
+        let reopening = Task { await desk.session.open(second) }
+        try await wait { desk.session.fileURL == second && desk.session.pageNotice == nil }
+        #expect(desk.session.fileURL == second)
+        #expect(desk.shown == "two")
+        firstReader.resume()
+        await opening.value
+        await reopening.value
+        // Time for the read that was left behind to finish.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(desk.session.fileURL == second)
+        #expect(desk.session.errorMessage == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFileAskedForBringsUpTheWindowAndAReloadDoesNot() async throws {
+        let desk = try Desk()
+        let a = try desk.file("a.md", "alpha")
+        var isUp = false
+        desk.session.showWindow = { isUp = true }
+        desk.disk.held = ["a.md"]
+        let opening = Task { await desk.session.open(a) }
+        let reader = await desk.disk.reader(of: "a.md")
+        #expect(isUp)
+        // Closed while the file is on its way.
+        isUp = false
+        reader.resume()
+        await opening.value
+        #expect(isUp)
+        desk.disk.held = []
+        await desk.edit(a)
+        isUp = false
+        desk.answers.unsaved = .discard
+        #expect(desk.session.mayCloseWindow())
+        try await wait { desk.shown == "alpha" }
+        #expect(!isUp)
+    }
 }

@@ -15,7 +15,7 @@ final class YouTubeAttachment: FigureAttachment {
     @MainActor override func makeHeldPicture(of url: URL) -> HeldPicture? {
         let thumbnails = video.thumbnailURLs
         guard let key = thumbnails.first else { return nil }
-        return HeldPicture(url: key) { [fetch = access.fetch] key in
+        return HeldPicture(url: key) { [fetch = access.fetch] key, _ in
             await ImageCache.shared.image(of: key) {
                 for thumbnail in thumbnails {
                     if let data = await fetch(thumbnail), let source = CGImageSourceCreateWithData(data as CFData, nil),

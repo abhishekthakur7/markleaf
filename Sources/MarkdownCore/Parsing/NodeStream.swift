@@ -36,8 +36,7 @@ private final class NodeStream {
 
     init() {
         Self.extensions
-        // With spans, a table cell that holds only `^` joins the one above and reads as empty.
-        parser = cmark_parser_new(CMARK_OPT_TABLE_SPANS | CMARK_OPT_SOURCEPOS)
+        parser = cmark_parser_new(CMARK_OPT_SOURCEPOS)
         // `tasklist` is only there to take `[ ]` off the text of an item; whether the box is
         // ticked is read from the source.
         for name in ["table", "strikethrough", "tasklist"] {
@@ -64,9 +63,20 @@ private final class NodeStream {
         let references = definitions?.parser.pointee.refmap
         // What cmark allows references to add to a text.
         references?.pointee.max_ref_size = max(text.count, 100_000)
-        readBlocks(of: text) { node in
+        func handOut(_ node: Node) {
             parseInlines(in: node, references: references)
             body(SyntaxNode(node))
+        }
+        readBlocks(of: text, handOut)
+        // `cmark_parser_finish` parses inlines right after reading a last line that has no end, which
+        // is too late to place a paragraph that this line splits off a table.
+        if let last = text.last, !last.isLineEnd {
+            Array("\n".utf8).withUnsafeBytes { readBlocks(of: $0, handOut) }
+        }
+        var open = parser.pointee.root.pointee.first_child
+        while let node = open {
+            forEachNode(in: node, placeSplitParagraph)
+            open = node.pointee.next
         }
         // By now this parser has seen every definition too, and it does the rest by itself.
         parser.pointee.refmap.pointee.ref_size = references?.pointee.ref_size ?? 0
@@ -93,14 +103,43 @@ private final class NodeStream {
     }
 
     private func parseInlines(in node: Node, references: UnsafeMutablePointer<cmark_map>?) {
-        let iterator = cmark_iter_new(node)
-        while case let event = cmark_iter_next(iterator), event != CMARK_EVENT_DONE {
-            if event == CMARK_EVENT_ENTER, let current = cmark_iter_get_node(iterator), containsInlines(current) {
+        forEachNode(in: node) { current in
+            placeSplitParagraph(current)
+            if containsInlines(current) {
                 cmark_parse_inlines(parser, current, references, parser.pointee.options)
             }
         }
-        cmark_iter_free(iterator)
         cmark_consolidate_text_nodes(node)
+    }
+
+    private func forEachNode(in node: Node, _ body: (Node) -> Void) {
+        let iterator = cmark_iter_new(node)
+        while case let event = cmark_iter_next(iterator), event != CMARK_EVENT_DONE {
+            if event == CMARK_EVENT_ENTER, let current = cmark_iter_get_node(iterator) {
+                body(current)
+            }
+        }
+        cmark_iter_free(iterator)
+    }
+
+    /// A table's header can be the last line of what was a paragraph so far. cmark then turns that
+    /// node into the table, position and all, and puts the lines above the header into a new
+    /// paragraph without one. Both are placed here, ahead of the inline parsing that goes by it.
+    private func placeSplitParagraph(_ paragraph: Node) {
+        guard paragraph.pointee.start_line == 0, let table = paragraph.pointee.next,
+              SyntaxNode.Kind(of: table) == .table
+        else { return }
+        // The table still holds the text of both, each line ending in a line feed. The new
+        // paragraph's copy has `\|` turned into `|`, which would shift what follows.
+        let content = UnsafeBufferPointer(start: table.pointee.content.ptr, count: Int(table.pointee.content.size))
+        let above = content.dropLast().split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).dropLast()
+        guard let last = above.last else { return }
+        cmark_node_set_string_content(paragraph, String(decoding: content[..<last.endIndex], as: UTF8.self))
+        paragraph.pointee.start_line = table.pointee.start_line
+        paragraph.pointee.start_column = table.pointee.start_column
+        paragraph.pointee.end_line = table.pointee.start_line + Int32(above.count - 1)
+        paragraph.pointee.end_column = table.pointee.start_column - 1 + Int32(last.count)
+        table.pointee.start_line = paragraph.pointee.end_line + 1
     }
 
     private func containsInlines(_ node: Node) -> Bool {

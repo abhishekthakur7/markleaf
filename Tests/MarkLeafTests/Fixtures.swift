@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import Testing
 @testable import MarkdownEditor
 @testable import MarkLeaf
 
@@ -32,8 +33,12 @@ final class Answers: ReaderPrompts {
 final class Disk {
     var held: Set<String> = []
     private var readers: [String: CheckedContinuation<Void, Never>] = [:]
+    private(set) var reads: [String: Int] = [:]
 
     func read(_ url: URL) async throws -> (file: DocumentFile, text: String) {
+        // An open that asks for the same file again and again would otherwise never end.
+        reads[url.lastPathComponent, default: 0] += 1
+        guard reads[url.lastPathComponent, default: 0] <= 10 else { throw CocoaError(.fileReadUnknown) }
         if held.contains(url.lastPathComponent) {
             await withCheckedContinuation { readers[url.lastPathComponent] = $0 }
         }
@@ -44,6 +49,28 @@ final class Disk {
     func reader(of name: String) async -> CheckedContinuation<Void, Never> {
         while readers[name] == nil { await Task.yield() }
         return readers.removeValue(forKey: name)!
+    }
+}
+
+/// Lets what can run do so until `condition` holds, or for so long that it is not going to.
+@MainActor
+func wait(until condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(20)
+    while !condition(), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(1))
+    }
+}
+
+/// Does `action` the way the app does what a menu item or a window button asks: from the run loop,
+/// not from a task. Only then do main-actor tasks go on while a question is up.
+@MainActor
+func fromTheRunLoop(_ action: @escaping @MainActor () -> Void) async {
+    await withCheckedContinuation { done in
+        RunLoop.main.perform {
+            MainActor.assumeIsolated(action)
+            done.resume()
+        }
+        CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 }
 
@@ -87,6 +114,31 @@ final class Desk {
 
     func type(_ text: String) {
         session.documentController.primary.textView.insertText(text, replacementRange: NSRange(location: 0, length: 0))
+    }
+
+    /// Asks for the file from inside a question, and runs the run loop as the alert would meanwhile.
+    func openWhileAsking(_ url: URL) {
+        let earlier = disk.reads[url.lastPathComponent, default: 0]
+        Task { await session.open(url) }
+        runTheRunLoop { disk.reads[url.lastPathComponent, default: 0] > earlier }
+        #expect(disk.reads[url.lastPathComponent, default: 0] > earlier)
+        // What the read leads to passes between the main actor and other threads. So do these, which
+        // are queued after it, and by the last of them it has got as far as it can.
+        for _ in 0..<20 {
+            var isThrough = false
+            Task {
+                await Task.detached {}.value
+                isThrough = true
+            }
+            runTheRunLoop { isThrough }
+        }
+    }
+
+    private func runTheRunLoop(until condition: () -> Bool) {
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while !condition(), Date() < deadline {
+            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
+        }
     }
 
     var shown: String { session.documentController.text }

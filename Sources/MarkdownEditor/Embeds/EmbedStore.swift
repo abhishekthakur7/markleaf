@@ -3,9 +3,9 @@ import MarkdownCore
 
 /// Owns the attachments for a document's embed blocks and keeps each one alive across edits.
 ///
-/// An attachment stays with its block for as long as the block's markdown does, so typing elsewhere
-/// in the document does not recreate a rendered diagram or interrupt a playing video. A document has
-/// one set of them, which goes with whichever pane shows it rendered.
+/// An attachment stays with its block for as long as the block makes the same embed, so typing
+/// elsewhere in the document does not recreate a rendered diagram or interrupt a playing video. A
+/// document has one set of them, which goes with whichever pane shows it rendered.
 @MainActor
 final class EmbedStore {
     private var context = EmbedContext()
@@ -14,10 +14,37 @@ final class EmbedStore {
     /// The part of the text that is in view, as it was last laid out, if embeds are shown at all.
     var visibleRange: () -> NSRange? = { nil }
 
+    /// What makes two blocks the same embed: their markdown, and what it says, which for a reference
+    /// link depends on a definition anywhere in the text.
+    private struct Identity {
+        let source: String
+        /// With its positions counted from the start of the block, as blocks move.
+        let kind: BlockKind
+
+        init(of block: Block, source: String) {
+            self.source = source
+            if case .codeBlock(let code) = block.kind {
+                let content = NSRange(
+                    location: code.contentRange.location - block.range.location, length: code.contentRange.length
+                )
+                kind = .codeBlock(CodeContent(language: code.language, contentRange: content))
+            } else {
+                kind = block.kind
+            }
+        }
+    }
+
     private struct Entry {
         var range: NSRange
-        let source: String
+        let identity: Identity
         let attachment: EmbedAttachment
+
+        /// Keeps to the same text, or for what was replaced, to where that was.
+        mutating func follow(_ change: TextChange) {
+            guard range.upperBound > change.range.location else { return }
+            let start = change.newLocation(of: range.location)
+            range = NSRange(location: start, length: change.newLocation(of: range.upperBound) - start)
+        }
     }
 
     private let providers: [any EmbedProvider]
@@ -25,6 +52,9 @@ final class EmbedStore {
     private var entries: [Entry] = [] {
         didSet { releaseDropped() }
     }
+    /// Entries whose blocks a provisional document leaves out, which the parse of the whole text may
+    /// well bring back.
+    private var missing: [Entry] = []
     private var nearby: [EmbedAttachment] = []
     private var lastVisibleRange = NSRange(location: 0, length: 0)
     private var isLookAheadScheduled = false
@@ -46,23 +76,25 @@ final class EmbedStore {
     func reset(to context: EmbedContext) {
         self.context = context
         entries = []
+        missing = []
     }
 
     /// Moves the attachments of `other` here, for a pane that takes over showing its document.
     func takeAttachments(from other: EmbedStore) {
         context = other.context
         entries = other.entries
+        missing = other.missing
         other.entries = []
-        for entry in entries {
+        other.missing = []
+        for entry in entries + missing {
             observe(entry.attachment)
         }
         viewDidMove()
     }
 
-    /// Matches attachments to a whole document, keeping those whose markdown is still in it.
+    /// Matches attachments to a whole document, keeping those whose blocks are still in it.
     func update(for document: ParsedDocument, text: NSString) {
-        var spare = Spare(entries)
-        entries = makeEntries(for: document.blocks[...], text: text, reusing: &spare)
+        match(document.blocks[...], text: text, to: missing + entries, beside: [], isProvisional: document.isProvisional)
     }
 
     /// Follows a reparse. Attachments of blocks that only moved move along; only the changed part
@@ -70,27 +102,21 @@ final class EmbedStore {
     func update(for reparse: Reparse, text: NSString) {
         let change = reparse.change
         var kept: [Entry] = []
-        var dropped: [Entry] = []
+        var dropped = missing
+        for index in dropped.indices {
+            dropped[index].follow(change)
+        }
         for var entry in entries {
-            if entry.range.location >= change.range.upperBound {
-                entry.range.location += change.lengthDelta
-            } else if entry.range.upperBound > change.range.location {
-                dropped.append(entry)
-                continue
-            }
-            if let changed = reparse.changedRange, NSIntersectionRange(changed, entry.range).length > 0 {
+            let isTouched = entry.range.location < change.range.upperBound && entry.range.upperBound > change.range.location
+            entry.follow(change)
+            if isTouched || reparse.changedRange.map({ NSIntersectionRange($0, entry.range).length > 0 }) == true {
                 dropped.append(entry)
             } else {
                 kept.append(entry)
             }
         }
-        guard let changed = reparse.changedRange else {
-            entries = kept
-            return
-        }
-        var spare = Spare(dropped)
-        let remade = makeEntries(for: reparse.document.blocks(overlapping: changed), text: text, reusing: &spare)
-        entries = (kept + remade).sorted { $0.range.location < $1.range.location }
+        let blocks = reparse.changedRange.map { reparse.document.blocks(overlapping: $0) } ?? []
+        match(blocks, text: text, to: dropped, beside: kept, isProvisional: reparse.document.isProvisional)
     }
 
     /// The attachment to display for the block starting at `location`, if it has one that is usable.
@@ -163,18 +189,24 @@ final class EmbedStore {
         return (arrived + ahead).map(\.attachment)
     }
 
-    /// Attachments no longer matched to a block, to be handed to blocks with the same markdown.
+    /// Attachments without a block, to be handed to blocks that make the same embed.
     private struct Spare {
-        private var attachments: [String: [EmbedAttachment]] = [:]
+        private var entries: [String: [Entry]]
 
         init(_ entries: [Entry]) {
-            for entry in entries.reversed() {
-                attachments[entry.source, default: []].append(entry.attachment)
-            }
+            let inOrder = entries.sorted { $0.range.location < $1.range.location }
+            self.entries = Dictionary(grouping: inOrder, by: \.identity.source)
         }
 
-        mutating func take(_ source: String) -> EmbedAttachment? {
-            attachments[source]?.popLast()
+        /// In document order.
+        var remaining: [Entry] {
+            entries.values.joined().sorted { $0.range.location < $1.range.location }
+        }
+
+        mutating func take(_ identity: Identity) -> EmbedAttachment? {
+            guard let index = entries[identity.source]?.firstIndex(where: { $0.identity.kind == identity.kind })
+            else { return nil }
+            return entries[identity.source]?.remove(at: index).attachment
         }
     }
 
@@ -182,18 +214,38 @@ final class EmbedStore {
         providers.first { $0.canEmbed(block) }
     }
 
-    private func makeEntries(for blocks: ArraySlice<Block>, text: NSString, reusing spare: inout Spare) -> [Entry] {
-        var made: [Entry] = []
+    /// Makes the entries `kept` and those of `blocks`, giving the latter what they can have of the
+    /// attachments of `former` entries.
+    private func match(
+        _ blocks: ArraySlice<Block>, text: NSString, to former: [Entry], beside kept: [Entry], isProvisional: Bool
+    ) {
+        var spare = Spare(former)
+        var matched: [Entry] = []
+        var new: [Entry] = []
         for block in blocks {
             guard block.range.upperBound <= text.length,
                   let provider = provider(for: block)
             else { continue }
             let source = text.substring(with: block.range)
-            guard let attachment = spare.take(source) ?? makeAttachment(with: provider, block: block, source: source)
-            else { continue }
-            made.append(Entry(range: block.range, source: source, attachment: attachment))
+            let identity = Identity(of: block, source: source)
+            if let attachment = spare.take(identity) {
+                matched.append(Entry(range: block.range, identity: identity, attachment: attachment))
+            } else if let attachment = makeAttachment(with: provider, block: block, source: source) {
+                new.append(Entry(range: block.range, identity: identity, attachment: attachment))
+            }
         }
-        return made
+        // Only once every block that has its own back is known what is left to be replaced.
+        let replaced = spare.remaining
+        for entry in new {
+            if let former = replaced.first(where: {
+                NSIntersectionRange($0.range, entry.range).length > 0 && !$0.attachment.isUnavailable
+                    && type(of: $0.attachment) == type(of: entry.attachment)
+            }) {
+                entry.attachment.takeOver(from: former.attachment)
+            }
+        }
+        missing = isProvisional ? replaced : []
+        entries = (kept + matched + new).sorted { $0.range.location < $1.range.location }
     }
 
     private func makeAttachment(with provider: any EmbedProvider, block: Block, source: String) -> EmbedAttachment? {

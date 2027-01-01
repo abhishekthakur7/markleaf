@@ -39,7 +39,33 @@ final class ImageView: NSView {
             image = nil
             picture.release(for: self)
         } else {
-            image = picture.hold(for: self) { [weak self] in self?.image = $0 }
+            holdPicture()
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        holdPicture()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        holdPicture()
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        holdPicture()
+    }
+
+    private func holdPicture() {
+        guard let window else { return }
+        // While a window is being resized by hand, a picture that is there is not decoded again at
+        // every width on the way.
+        let width = inLiveResize && image != nil ? 0 : bounds.width * window.backingScaleFactor
+        let held = picture.hold(for: self, width: width) { [weak self] in self?.image = $0 }
+        if let held, held !== image {
+            image = held
         }
     }
 }

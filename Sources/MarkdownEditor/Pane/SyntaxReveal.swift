@@ -1,28 +1,31 @@
 import Foundation
 import MarkdownCore
 
-/// Which blocks show their syntax: those that the selection touches.
+/// Which blocks show their syntax: those that the selection touches, and the one holding the match
+/// that the find bar is showing.
 struct SyntaxReveal {
+    /// The match, which the find bar does not select.
+    var match: NSRange?
     /// The text that those blocks take up.
-    private var range: NSRange?
+    private var ranges: [NSRange] = []
 
     func includes(_ block: Block) -> Bool {
-        guard let range else { return false }
-        return NSIntersectionRange(range, block.range).length > 0
+        ranges.contains { NSIntersectionRange($0, block.range).length > 0 }
     }
 
-    /// Reveals the blocks at `selection`, or none, and returns what has to be drawn again for that.
+    /// Reveals the blocks at `selection` and at the match, if any, and returns what has to be drawn
+    /// again for that.
     mutating func move(to selection: NSRange?, in text: NSString, parsedAs document: ParsedDocument) -> [NSRange] {
-        let target = selection.flatMap { Self.target(of: $0, in: text, parsedAs: document) }
-        guard target != range else { return [] }
-        let previous = range
-        range = target
-        return [previous, target].compactMap { $0 }
+        let targets = [selection, match].compactMap { $0.flatMap { Self.target(of: $0, in: text, parsedAs: document) } }
+        guard targets != ranges else { return [] }
+        let previous = ranges
+        ranges = targets
+        return previous + targets
     }
 
     mutating func textDidChange(_ change: TextChange) {
-        guard let range else { return }
-        self.range = Self.adjusting(range, for: change)
+        match = nil
+        ranges = ranges.map { Self.adjusting($0, for: change) }
     }
 
     private static func target(of selection: NSRange, in text: NSString, parsedAs document: ParsedDocument) -> NSRange? {

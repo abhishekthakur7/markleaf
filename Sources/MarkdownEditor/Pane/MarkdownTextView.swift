@@ -7,6 +7,8 @@ final class MarkdownTextView: NSTextView {
     /// Runs what ends a live resize, during which the view may get another height.
     var endLiveResize: ((_ end: () -> Void) -> Void)?
 
+    /// Called before AppKit scrolls a range into view, as the find bar does with each match it shows.
+    var willScrollRangeToVisible: ((NSRange) -> Void)?
     /// Called after AppKit scrolled a range into view, or found that it was there already.
     var didScrollRangeToVisible: ((NSRange) -> Void)?
 
@@ -21,6 +23,7 @@ final class MarkdownTextView: NSTextView {
     }
 
     override func scrollRangeToVisible(_ range: NSRange) {
+        willScrollRangeToVisible?(range)
         super.scrollRangeToVisible(range)
         didScrollRangeToVisible?(range)
     }

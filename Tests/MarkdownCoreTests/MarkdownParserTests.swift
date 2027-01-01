@@ -26,6 +26,7 @@ private func visibleText(_ source: String) -> String {
 @Test(arguments: [
     ("***both***", "both"),
     ("~~gone~~", "gone"),
+    ("~~gone\nhere~~ x", "gone\nhere x"),
     ("``a`b``", "a`b"),
     ("[site](https://example.com)", "site"),
     ("![alt](pic.png) trailing", "alt trailing"),
@@ -62,6 +63,10 @@ private func visibleText(_ source: String) -> String {
     ("> <a\n   href='y'> [site](/url\n   'title') then **bold**", "<a\n   href='y'> site then bold"),
     ("[a]: /b\n'c'\ntext **bold**\n\n[d]: /e\nTitle *soft*\n===", "[a]: /b\n'c'\ntext bold\n\n[d]: /e\nTitle soft"),
     ("> quote\n    > lazy **bold**", "quote\n    > lazy bold"),
+    ("[a]: /b\ntext **bold**\nmore\n| h |\n|---|", "[a]: /b\ntext bold\nmore\n| h |\n|---|"),
+    ("5 \\* 3, snake\\_case, \\\\*x*", "5 * 3, snake_case, \\x"),
+    ("`a\\*` <i t='\\*'> <http://x.y/\\*> \\.", "a\\* <i t='\\*'> http://x.y/\\* ."),
+    ("[a]: /b\\_c\nd\\.", "[a]: /b\\_c\nd."),
 ])
 func hidesOnlySyntax(source: String, visible: String) {
     #expect(visibleText(source) == visible)
@@ -82,6 +87,14 @@ func classifiesBlocks(source: String, kinds: [BlockKind]) {
     #expect(MarkdownParser.parse(source).blocks.map(\.kind) == kinds)
 }
 
+@Test(arguments: [
+    ("<!--\nnote\n-->\n\ntext\n", ["<!--\nnote\n-->\n", "text\n"]),
+    ("> <!-- a\n> b\n-->", ["> <!-- a\n> b\n", "-->"]),
+])
+func coversTheLinesOfEachBlock(source: String, blocks: [String]) {
+    #expect(MarkdownParser.parse(source).blocks.map { substring(source, $0.range) } == blocks)
+}
+
 @Test func extractsTableContent() throws {
     let source = """
     | Name | Count | Note |
@@ -99,6 +112,35 @@ func classifiesBlocks(source: String, kinds: [BlockKind]) {
 }
 
 @Test(arguments: [
+    ("**Bold** and [a link](https://example.com):\n", "| a |\n|---|\n| 1 |"),
+    ("one *two*\n  `three\n  four` **five**\\\nsix [seven](/url\n'eight'):\n", "| a |\n|---|\n| 1 |"),
+    ("  one \\| two **three**\r\n    four \\| `five`\r\n", "| a |\r\n|---|\r\n| 1 |"),
+    ("- Results **here**\n  and *there*:\n", "  | a |\n  |---|\n  | 1 |"),
+    ("> Results **here**\n> and `there\n> too`:\n", "> | a |\n> |---|\n> | 1 |"),
+])
+func keepsAParagraphAboveATableAsItIsOnItsOwn(above: String, table: String) throws {
+    let blocks = MarkdownParser.parse(above + table).blocks
+    try #require(blocks.count == 2)
+    #expect(blocks[0] == MarkdownParser.parse(above).blocks.first)
+    #expect(blocks[1].kind == .table(TableContent(header: ["a"], rows: [["1"]], alignments: [.leading])))
+    #expect(blocks[1].range == NSRange(location: above.utf16.count, length: table.utf16.count))
+}
+
+@Test(arguments: [
+    ("- [a]: /b\n  ", "Title\n", 1, "  ===\n"),
+    ("[a]: /b\n", "[12:00:01] message\n", 3000, "---\n"),
+])
+func titlesAHeadingBelowADefinitionQuickly(definition: String, line: String, count: Int, underline: String) {
+    let source = definition + String(repeating: line, count: count) + underline
+    var blocks: [Block] = []
+    let time = ContinuousClock().measure { blocks = MarkdownParser.parse(source).blocks }
+    let start = definition.utf16.count
+    #expect(blocks.first?.titleRange == NSRange(location: start, length: source.utf16.count - start))
+    // Far above what one pass over the lines takes, and below what a parse for each of them does.
+    #expect(time < .seconds(5))
+}
+
+@Test(arguments: [
     ("a<br>", "a"),
     ("a<br><br>", "a\n"),
     ("a<br>&#32;", "a"),
@@ -111,6 +153,7 @@ func classifiesBlocks(source: String, kinds: [BlockKind]) {
     ("a <!-- note -->", "a"),
     ("<!-- note -->", ""),
     ("`a  b`", "a  b"),
+    ("^", "^"),
     ("a<br class=\"x\">b", "a\nb"),
     ("a</br>b", "a\nb"),
     ("a<brx>b", "a<brx>b"),

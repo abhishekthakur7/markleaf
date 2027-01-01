@@ -48,6 +48,19 @@ struct TextStyle {
         paragraph.lineSpacing = lineHeight - height
     }
 
+    /// How many characters apart the tab stops of code are, as far as CommonMark takes a tab to go.
+    static let tabColumns = 4
+
+    /// For a monospaced face. Puts a stop every `tabColumns` characters from where the text of the
+    /// paragraph starts, so it is called once that has its indents.
+    func setTabStops(of paragraph: NSMutableParagraphStyle) {
+        let width = CGFloat(Self.tabColumns) * (" " as NSString).size(withAttributes: attributes).width
+        // Stops are measured from the side of the text container, not from the indent. Those at the
+        // default interval follow on from the last one given.
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent + width)]
+        paragraph.defaultTabInterval = width
+    }
+
     /// For text that is only drawn. A line's room beyond its glyphs goes above them, so such text is
     /// drawn `drop` higher to sit in the middle.
     func drawingAttributes(alignment: NSTextAlignment) -> [NSAttributedString.Key: Any] {
@@ -78,6 +91,16 @@ struct TextStyle {
 }
 
 extension NSFont {
+    var isItalic: Bool { fontDescriptor.symbolicTraits.contains(.italic) }
+
+    /// The font in italic or upright. A face that lacks the one asked for stays as it is.
+    func withItalic(_ italic: Bool) -> NSFont {
+        if italic { return adding(.italic) }
+        guard isItalic else { return self }
+        let descriptor = fontDescriptor.withSymbolicTraits(fontDescriptor.symbolicTraits.subtracting(.italic))
+        return NSFont(descriptor: descriptor, size: pointSize) ?? self
+    }
+
     fileprivate func with(_ figures: Figures) -> NSFont {
         let features: [(type: Int, selector: Int)] = switch figures {
         case .standard: []

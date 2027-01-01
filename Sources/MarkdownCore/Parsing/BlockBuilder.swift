@@ -15,6 +15,7 @@ struct BlockBuilder {
     private(set) var blocks: [Block] = []
     private var pendingItems: [Item] = []
     private var topLevelLine: Int?
+    private var splitTableLine: Int?
     private var definitionScan: LinkDefinitionScan
 
     init(lines: LineIndex) {
@@ -28,7 +29,11 @@ struct BlockBuilder {
     var linkDefinitions: [NSRange]? { definitionScan.definitions() }
 
     mutating func visitTopLevel(_ node: SyntaxNode) {
-        topLevelLine = extents.lineRange(of: node)?.lowerBound
+        let lineRange = extents.lineRange(of: node)
+        // The parser read the header of a table split off a paragraph as more of that paragraph,
+        // and could read it as something else afresh, as with `2. a | b`.
+        topLevelLine = lineRange?.lowerBound == splitTableLine ? nil : lineRange?.lowerBound
+        splitTableLine = node.isSplitFromTable ? lineRange.map { $0.upperBound + 1 } : nil
         visit(node, in: BlockContainers(lines: lines))
     }
 

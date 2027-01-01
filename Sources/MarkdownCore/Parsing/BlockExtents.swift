@@ -10,6 +10,11 @@ struct BlockExtents {
     func lineRange(of node: SyntaxNode) -> ClosedRange<Int>? {
         guard let range = node.range else { return nil }
         let first = min(max(range.lowerBound.line, 1), lines.lineCount) - 1
+        // An HTML block that its end marker closes on a later line is reported as stopping short of
+        // that line. Its literal holds every line it has.
+        if node.kind == .htmlBlock {
+            return first...min(first + max(node.literalLineCount, 1), lines.lineCount) - 1
+        }
         var last = min(max(range.upperBound.line, 1), lines.lineCount) - 1
         // An underlined heading that another line follows is reported as reaching into that line.
         if node.kind == .heading, last - 1 > first, isUnderline(line: last - 1) {

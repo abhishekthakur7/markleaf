@@ -60,17 +60,38 @@ struct SyntaxNode {
     /// `nil` when cmark gives none or one that makes no sense.
     var range: Range<Location>? {
         let node = node.pointee
-        guard node.start_line > 0, node.start_column > 0, node.end_line > 0, node.end_column >= 0 else { return nil }
+        guard node.start_line > 0, node.start_column > 0, endLine > 0, node.end_column >= 0 else { return nil }
         // A code span is placed without its backticks.
         let start = Location(line: Int(node.start_line), column: Int(node.start_column - node.backtick_count))
-        let end = Location(line: Int(node.end_line), column: Int(node.end_column + 1 + node.backtick_count))
+        let end = Location(line: Int(endLine), column: Int(node.end_column + 1 + node.backtick_count))
         return start <= end ? start..<end : nil
+    }
+
+    /// Strikethrough is given the column its closer ends in, but stays on the line it opened on.
+    /// The closer is on the line where the last thing inside ends.
+    private var endLine: Int32 {
+        guard kind == .strikethrough, let last = node.pointee.last_child else { return node.pointee.end_line }
+        return SyntaxNode(last).endLine
+    }
+
+    /// Whether this is a paragraph split off the top of the table after it. No other paragraph can
+    /// have a table on the very next line.
+    var isSplitFromTable: Bool {
+        guard kind == .paragraph, let next = node.pointee.next, Kind(of: next) == .table else { return false }
+        return next.pointee.start_line == node.pointee.end_line + 1
     }
 
     // MARK: What only some kinds have
 
     /// The content of text, a code span or inline HTML.
     var literal: String { String(node.pointee.as.literal) }
+
+    /// How many lines the content of an HTML block runs over.
+    var literalLineCount: Int {
+        let literal = node.pointee.as.literal
+        let bytes = UnsafeBufferPointer(start: literal.data, count: Int(literal.len))
+        return bytes.indices.count { bytes[$0].endsLine(before: $0 + 1 < bytes.count ? bytes[$0 + 1] : nil) }
+    }
 
     /// Where a link or image points.
     var destination: String { String(node.pointee.as.link.url) }

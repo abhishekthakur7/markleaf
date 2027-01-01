@@ -54,6 +54,13 @@ struct Nesting {
 }
 
 extension Block {
+    /// How many of the quotes around this block do not begin with it: those of an item that it
+    /// opens do.
+    var quotesBegunAbove: Int {
+        let firstNewItem = list?.markers.first?.level ?? .max
+        return quoteLevels.prefix { $0 < firstNewItem }.count
+    }
+
     /// How many of the quotes around this block began before it, around `previous`.
     func quotesShared(withPrevious previous: Block) -> Int {
         guard quoteDepth > 0, previous.quoteDepth > 0 else { return 0 }

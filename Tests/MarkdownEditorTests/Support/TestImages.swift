@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
+import os
 
 /// A folder of image and video files that is removed when the test that made it is over.
 final class TestImages {
@@ -99,5 +100,50 @@ final class TestImages {
         input.markAsFinished()
         await writer.finishWriting()
         return url
+    }
+}
+
+/// A named pipe that nothing is written to, so that whoever opens it to read waits. Such a reader is
+/// let go, so that a test fails where it would hang, and remembered.
+final class WatchedPipe {
+    private let state = OSAllocatedUnfairLock(initialState: (writer: Int32?.none, wasOpened: false))
+    private let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "WatchedPipe"))
+
+    var wasOpened: Bool { state.withLock { $0.wasOpened } }
+
+    init(at url: URL) throws {
+        guard mkfifo(url.path, 0o600) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        timer.setEventHandler { [state, path = url.path] in
+            state.withLock {
+                // Held for a turn, as a reader can sleep through a writer that is gone at once.
+                if let writer = $0.writer {
+                    close(writer)
+                    $0.writer = nil
+                    return
+                }
+                // Only succeeds when someone has the pipe open to read.
+                let writer = open(path, O_WRONLY | O_NONBLOCK)
+                if writer >= 0 {
+                    $0 = (writer, true)
+                }
+            }
+        }
+        timer.schedule(deadline: .now(), repeating: .milliseconds(10))
+        timer.resume()
+    }
+
+    /// Call before anything else is put at its path.
+    func stop() {
+        timer.cancel()
+        state.withLock {
+            if let writer = $0.writer {
+                close(writer)
+                $0.writer = nil
+            }
+        }
+    }
+
+    deinit {
+        stop()
     }
 }

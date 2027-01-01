@@ -132,13 +132,3 @@ struct LeadingLinkDefinitions {
         return true
     }
 }
-
-private extension UInt8 {
-    var isASCIIPunctuation: Bool {
-        switch self {
-        case UInt8(ascii: "!")...UInt8(ascii: "/"), UInt8(ascii: ":")...UInt8(ascii: "@"),
-             UInt8(ascii: "[")...UInt8(ascii: "`"), UInt8(ascii: "{")...UInt8(ascii: "~"): true
-        default: false
-        }
-    }
-}

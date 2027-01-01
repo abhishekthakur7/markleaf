@@ -9,6 +9,8 @@ struct OutlineRows {
         let depth: Int
         fileprivate(set) var hasSubsections = false
         fileprivate let parent: Int?
+        /// How many sections before this one, under the same parent, have its title.
+        fileprivate let namesake: Int
 
         var id: DocumentOutline.Item.ID { item.id }
     }
@@ -24,6 +26,7 @@ struct OutlineRows {
 
         var rows: [Row] = []
         var open: [Int] = []
+        var namesakes: [Int?: [String: Int]] = [:]
         for item in items {
             while let last = open.last, rows[last].item.level >= item.level {
                 open.removeLast()
@@ -31,7 +34,9 @@ struct OutlineRows {
             if let parent = open.last {
                 rows[parent].hasSubsections = true
             }
-            rows.append(Row(item: item, depth: open.count, parent: open.last))
+            let namesake = namesakes[open.last, default: [:]][item.title, default: 0]
+            namesakes[open.last, default: [:]][item.title] = namesake + 1
+            rows.append(Row(item: item, depth: open.count, parent: open.last, namesake: namesake))
             if item != title {
                 open.append(rows.count - 1)
             }
@@ -39,10 +44,12 @@ struct OutlineRows {
         self.rows = rows
     }
 
-    /// The titles leading to a section. Unlike its `id`, that stays when headings come or go before it.
+    /// The titles leading to a section, each told apart from its namesakes. Unlike its `id`, that stays
+    /// when other headings come or go before it.
     func path(of id: DocumentOutline.Item.ID) -> String {
         let row = rows[id]
-        return row.parent.map { path(of: $0) + "\n" + row.item.title } ?? row.item.title
+        let step = "\(row.namesake)\n\(row.item.title)"
+        return row.parent.map { path(of: $0) + "\n" + step } ?? step
     }
 
     /// The rows left when what is under the sections at the `collapsed` paths is hidden.

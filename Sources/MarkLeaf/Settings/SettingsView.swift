@@ -3,7 +3,6 @@ import SwiftUI
 
 struct SettingsView: View {
     let model: AppModel
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -27,7 +26,7 @@ struct SettingsView: View {
                 LabeledContent("Typography") {
                     Button("Change…") {
                         model.showsTypeControls = true
-                        openWindow(id: MarkLeafApp.mainWindowID)
+                        model.showMainWindow()
                     }
                 }
             }

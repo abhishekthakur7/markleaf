@@ -1,47 +1,100 @@
 import WebKit
 
 /// The web page that Mermaid draws in.
+///
+/// A diagram comes from whoever wrote the document and can name addresses to load, so the page is cut
+/// off from everything but the app's own files.
 @MainActor
-final class MermaidPage: NSObject, WKNavigationDelegate {
-    private let webView: WKWebView
-    private let onProcessTermination: () -> Void
-    private var pendingLoad: CheckedContinuation<Void, any Error>?
+final class MermaidPage: NSObject, WKNavigationDelegate, DiagramPage {
+    private var webView: WKWebView?
+    private var pendingLoad: Reply<Void>?
+    /// Fails whatever the page is being waited for.
+    private var abandon: () -> Void = {}
 
-    init(onProcessTermination: @escaping () -> Void) {
-        self.onProcessTermination = onProcessTermination
+    override init() {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.setURLSchemeHandler(WebAssets(), forURLScheme: WebAssets.scheme)
         // The view is never shown, and its size sets the size of the graphics surfaces the system
         // keeps for it. Rendering to PDF captures the whole diagram regardless.
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1600, height: 1200), configuration: configuration)
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 1600, height: 1200), configuration: configuration)
         // Keeps the PDF of a diagram from having a white background, so that the document's page shows
         // behind it. WebKit has no public way to ask for that on macOS.
         webView.setValue(false, forKey: "drawsBackground")
+        self.webView = webView
         super.init()
         webView.navigationDelegate = self
     }
 
     func load() async throws {
-        let page = URLRequest(url: WebAssets.diagramPage)
-        try await withCheckedThrowingContinuation { continuation in
-            pendingLoad = continuation
-            webView.load(page)
+        try await answer { (_, reply: Reply<Void>) in
+            pendingLoad = reply
+            WKContentRuleListStore.default().compileContentRuleList(
+                forIdentifier: "diagram",
+                encodedContentRuleList: Self.contentRules
+            ) { [weak self] rules, error in
+                guard let webView = self?.webView else { return }
+                if let error {
+                    reply.send(.failure(error))
+                    return
+                }
+                if let rules {
+                    webView.configuration.userContentController.add(rules)
+                }
+                webView.load(URLRequest(url: WebAssets.diagramPage))
+            }
         }
     }
 
-    func render(source: String, configuration: MermaidConfiguration) async throws -> Data {
-        let result = try await webView.callAsyncJavaScript(
-            "return await renderMermaid(source, JSON.parse(configuration))",
-            arguments: ["source": source, "configuration": configuration.json],
-            contentWorld: .page
-        )
-        guard let size = result as? [NSNumber], size.count == 2 else {
-            throw CocoaError(.featureUnsupported)
+    func render(source: String, configuration: MermaidConfiguration) async throws -> Data? {
+        let size: [Double]? = try await answer { webView, reply in
+            webView.callAsyncJavaScript(
+                "return await renderMermaid(source, JSON.parse(configuration))",
+                arguments: ["source": source, "configuration": configuration.json],
+                in: nil,
+                in: .page
+            ) { result in
+                reply.send(result.flatMap { value in
+                    if value is NSNull {
+                        return .success(nil)
+                    }
+                    guard let size = value as? [NSNumber], size.count == 2 else {
+                        return .failure(CocoaError(.featureUnsupported))
+                    }
+                    return .success(size.map(\.doubleValue))
+                })
+            }
         }
+        guard let size else { return nil }
         let pdf = WKPDFConfiguration()
-        pdf.rect = CGRect(x: 0, y: 0, width: size[0].doubleValue, height: size[1].doubleValue)
-        return try await webView.pdf(configuration: pdf)
+        pdf.rect = CGRect(x: 0, y: 0, width: size[0], height: size[1])
+        return try await answer { webView, reply in
+            webView.createPDF(configuration: pdf) { reply.send($0) }
+        }
+    }
+
+    /// Lets go of the web view, and with it of its process, however busy that is.
+    func close() {
+        webView?.navigationDelegate = nil
+        webView = nil
+        abandon()
+    }
+
+    /// Waits for WebKit to answer what `ask` asks of it, or for the page to be closed.
+    private func answer<Value: Sendable>(_ ask: (WKWebView, Reply<Value>) -> Void) async throws -> Value {
+        guard let webView else { throw CocoaError(.userCancelled) }
+        return try await withCheckedThrowingContinuation { continuation in
+            let reply = Reply(continuation)
+            abandon = { reply.send(.failure(CocoaError(.userCancelled))) }
+            ask(webView, reply)
+        }
+    }
+
+    /// Without a policy, WebKit hands an address of a scheme it does not know to whichever app opens
+    /// it, which neither the content rules nor the page's own policy prevents.
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        let isFirstLoad = pendingLoad != nil && action.request.url == WebAssets.diagramPage
+        return isFirstLoad && action.targetFrame?.isMainFrame == true ? .allow : .cancel
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -57,18 +110,34 @@ final class MermaidPage: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        finishLoad(with: CocoaError(.featureUnsupported))
-        onProcessTermination()
+        close()
     }
 
+    /// Holds for every load the view makes, including any that the page's policy does not govern.
+    private static let contentRules = """
+        [{"trigger": {"url-filter": ".*"}, "action": {"type": "block"}},
+         {"trigger": {"url-filter": "^\(WebAssets.scheme):"}, "action": {"type": "ignore-previous-rules"}},
+         {"trigger": {"url-filter": "^data:"}, "action": {"type": "ignore-previous-rules"}}]
+        """
+
     private func finishLoad(with error: (any Error)?) {
-        guard let continuation = pendingLoad else { return }
+        pendingLoad?.send(error.map { .failure($0) } ?? .success(()))
         pendingLoad = nil
-        if let error {
-            continuation.resume(throwing: error)
-        } else {
-            continuation.resume()
-        }
+    }
+}
+
+/// A continuation that is answered from more than one place, and takes only the first answer.
+@MainActor
+private final class Reply<Value: Sendable> {
+    private var continuation: CheckedContinuation<Value, any Error>?
+
+    init(_ continuation: CheckedContinuation<Value, any Error>) {
+        self.continuation = continuation
+    }
+
+    func send(_ result: Result<Value, any Error>) {
+        continuation?.resume(with: result)
+        continuation = nil
     }
 }
 
@@ -79,6 +148,17 @@ final class MermaidPage: NSObject, WKNavigationDelegate {
 private final class WebAssets: NSObject, WKURLSchemeHandler {
     static let scheme = "markleaf"
     static let diagramPage = URL(string: "\(scheme)://web/diagram.html")!
+
+    /// Sent with the response, where nothing in the page can loosen it. It lets no script run but the
+    /// app's own, and script could reach the network by ways the content rules do not see, as WebRTC.
+    private static let contentSecurityPolicy = [
+        "default-src 'none'",
+        "script-src \(scheme):",
+        "style-src 'unsafe-inline'",
+        "img-src data:",
+        "base-uri 'none'",
+        "form-action 'none'",
+    ].joined(separator: "; ")
 
     /// The package's resource bundle sits in `Contents/Resources` of the app, where Scripts/build.sh
     /// puts it, and next to the executable when run straight from the build directory. The
@@ -109,7 +189,10 @@ private final class WebAssets: NSObject, WKURLSchemeHandler {
                   url: url,
                   statusCode: 200,
                   httpVersion: nil,
-                  headerFields: ["Content-Type": url.pathExtension == "html" ? "text/html" : "text/javascript"]
+                  headerFields: [
+                      "Content-Type": url.pathExtension == "html" ? "text/html" : "text/javascript",
+                      "Content-Security-Policy": Self.contentSecurityPolicy,
+                  ]
               )
         else {
             task.didFailWithError(URLError(.fileDoesNotExist))

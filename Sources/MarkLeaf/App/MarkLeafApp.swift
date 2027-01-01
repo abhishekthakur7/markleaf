@@ -28,7 +28,7 @@ struct MarkLeafApp: App {
         .commands {
             ViewCommands(model: model)
             FindCommands(session: model.session)
-            FileCommands(session: model.session)
+            FileCommands(model: model)
         }
         Settings {
             SettingsView(model: model)
