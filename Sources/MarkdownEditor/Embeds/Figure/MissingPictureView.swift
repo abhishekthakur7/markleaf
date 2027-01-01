@@ -4,11 +4,16 @@ import AppKit
 final class MissingPictureView: NSView {
     private let notice: String
     private let theme: Theme
+    private let isAwaited: Bool
     private let onAppear: @MainActor () -> Void
+    private var appearing: Task<Void, Never>?
 
-    init(notice: String, theme: Theme, onAppear: @escaping @MainActor () -> Void) {
+    /// `onAppear` is called when the view comes into a window, and for a picture that is on its way,
+    /// from then on every second that it stays there.
+    init(notice: String, theme: Theme, isAwaited: Bool, onAppear: @escaping @MainActor () -> Void) {
         self.notice = notice
         self.theme = theme
+        self.isAwaited = isAwaited
         self.onAppear = onAppear
         super.init(frame: .zero)
     }
@@ -22,9 +27,17 @@ final class MissingPictureView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        appearing?.cancel()
         guard window != nil else { return }
         // Views are put in place during layout, when TextKit must not be told that a line changed.
-        DispatchQueue.main.async { [onAppear] in onAppear() }
+        appearing = Task { [isAwaited, onAppear] in
+            repeat {
+                onAppear()
+                if isAwaited {
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            } while isAwaited && !Task.isCancelled
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

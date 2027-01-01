@@ -23,13 +23,17 @@ extension Block {
 
         var content = code.contentRange
         content.location -= range.location
-        let fenceIndent = fence == NSNotFound ? 0 : text.column(of: fence) - text.column(of: containerEnds[0] ?? 0)
+        // cmark counts this in characters, not columns, where the two differ.
+        let fenceIndent = fence == NSNotFound ? 0 : fence - (containerEnds[0] ?? 0)
 
         var result = ""
         for line in text.lines(in: content) {
             var index = containerEnds[line.location] ?? line.location
             var column = text.column(of: index)
-            var owed = fenceIndent
+            // A quote with no space after its `>` takes one column of a tab there instead.
+            let isAfterBareMarker = index > line.location && index < line.upperBound
+                && text.character(at: index - 1) == 0x3E && text.character(at: index) == 0x09
+            var owed = fenceIndent + (isAfterBareMarker ? 1 : 0)
             while owed > 0, index < line.upperBound {
                 let character = text.character(at: index)
                 guard character == 0x20 || character == 0x09 else { break }
@@ -38,7 +42,7 @@ extension Block {
                 owed -= width
                 index += 1
             }
-            // A tab that is only partly indentation leaves the rest of its width.
+            // A tab that is only partly taken leaves the rest of its width.
             result += String(repeating: " ", count: max(-owed, 0))
             result += text.substring(with: NSRange(location: index, length: line.upperBound - index))
         }

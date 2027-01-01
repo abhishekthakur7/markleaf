@@ -50,7 +50,8 @@ private func visibleText(_ source: String) -> String {
     ("héllo 🌍 **bold** 漢字 `x`", "héllo 🌍 bold 漢字 x"),
     ("  indented\n**flush** more", "  indented\nflush more"),
     ("windows\r\n  **indented**\r\n", "windows\r\n  indented\r\n"),
-    ("one\\\r\n  **two**\r\n", "one\\\r\n  two\r\n"),
+    ("one\\\r\n  **two**\r\n", "one\r\n  two\r\n"),
+    ("end\\\n\nnext\\", "end\\\n\nnext\\"),
     ("- item\n      deep **bold** x", "- item\n      deep bold x"),
     ("1. item\n   - child\n  lazy `code` x", "1. item\n   - child\n  lazy code x"),
     ("> quote\n  lazy *soft*", "quote\n  lazy soft"),
@@ -59,8 +60,8 @@ private func visibleText(_ source: String) -> String {
     ("- Title\n  ---\n  text", "- Title  text"),
     ("- **x <a\n  href='y'>** z", "- x <a\n  href='y'> z"),
     ("*soft\n  wrap* after **bold**", "soft\n  wrap after bold"),
-    ("one\\\n  **two**\\\n    *three* `four`", "one\\\n  two\\\n    three four"),
-    ("- one\\\n lazy **two**\n three *four*", "- one\\\n lazy two\n three four"),
+    ("one\\\n  **two**\\\n    *three* `four`", "one\n  two\n    three four"),
+    ("- one\\\n lazy **two**\n three *four*", "- one\n lazy two\n three four"),
     ("one  \n  **two** `three`", "one  \n  two three"),
     ("a `x\n  y\n  z` then **bold**\n  and *soft*", "a x\n  y\n  z then bold\n  and soft"),
     ("- a ``co`de\n more`` then **bold**", "- a co`de\n more then bold"),
@@ -100,6 +101,8 @@ func classifiesBlocks(source: String, kinds: [BlockKind]) {
     ("<!--\nnote\n-->\n\ntext\n", ["<!--\nnote\n-->\n", "text\n"]),
     ("> <!-- a\n> b\n-->", ["> <!-- a\n> b\n", "-->"]),
     ("    code\n\n\n\ntext", ["    code\n", "text"]),
+    ("```\ncode\n\n", ["```\ncode\n\n"]),
+    ("- ```\n  code\n\n\ntext", ["- ```\n  code\n\n\n", "text"]),
 ])
 func coversTheLinesOfEachBlock(source: String, blocks: [String]) {
     #expect(MarkdownParser.parse(source).blocks.map { substring(source, $0.range) } == blocks)
@@ -225,4 +228,20 @@ func describesLists(source: String, expected: [String]) {
     let block = try #require(MarkdownParser.parse(source).blocks.first)
     #expect(block.spans.map { substring(source, $0.range) } == ["b", "c", "d", "e", "f"])
     #expect(block.spans.map(\.style) == [.strong, .emphasis, .code, .strikethrough, .link(destination: "https://g.h")])
+}
+
+@Test(arguments: [
+    (
+        "AT&amp;T &copy; &#169; &#x1F600; &nbsp;",
+        ["&amp; &", "&copy; ©", "&#169; ©", "&#x1F600; 😀", "&nbsp; \u{A0}"]
+    ),
+    ("> [a]: /&amp;\n> *&lt;*\n> `x` &gt;", ["&lt; <", "&gt; >"]),
+    ("`&amp;` <i t='&amp;'> <http://x.y/?&amp;> [a](/&amp;) \\&amp; &amp &nosuch;\n\n    &amp;", []),
+])
+func reportsWhatCharacterReferencesStandFor(source: String, references: [String]) {
+    let spans = MarkdownParser.parse(source).blocks.flatMap(\.spans)
+    #expect(spans.compactMap { span in
+        guard case .character(let character) = span.style else { return nil }
+        return "\(substring(source, span.range)) \(character)"
+    } == references)
 }

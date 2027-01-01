@@ -115,11 +115,10 @@ struct CodeLexer {
     /// The line, or what of it comes before the mark that ends a binding region, whatever is open within that.
     /// `end` is where that was last found to be, which holds until reading has passed it.
     private func upToBindingMark(_ line: Line, from start: Int, _ end: inout Int?) -> Line {
-        guard let frame = frames.last(where: { $0.region.binding != .none }), let mark = frame.close
-        else { return line }
+        guard let frame = frames.last(where: { $0.region.binding != .none }) else { return line }
         if let end, end >= start { return line[..<end] }
         var index = start
-        while index < line.endIndex, !mark.matches(at: index, in: line) {
+        while index < line.endIndex, !frame.region.closes(at: index, in: line) {
             index += frame.region.binding == .unlessEscaped && line[index] == .backslash ? 2 : 1
         }
         let found = min(index, line.endIndex)
@@ -127,12 +126,14 @@ struct CodeLexer {
         return line[..<found]
     }
 
-    /// Returns where the closing mark at `start` ends.
+    /// Returns where reading goes on, after the closing mark at `start` unless that is not the region's to read.
     private mutating func closeBindingRegion(at start: Int, into tokens: inout [CodeToken]?) -> Int {
         guard let index = frames.lastIndex(where: { $0.region.binding != .none }) else { return start }
-        let end = start + (frames[index].close?.units.count ?? 0)
-        add(frames[index].region.kind, start..<end, to: &tokens)
+        let frame = frames[index]
         frames.removeSubrange(index...)
+        guard frame.region.binding != .endTag else { return start }
+        let end = start + (frame.close?.units.count ?? 0)
+        add(frame.region.kind, start..<end, to: &tokens)
         return end
     }
 

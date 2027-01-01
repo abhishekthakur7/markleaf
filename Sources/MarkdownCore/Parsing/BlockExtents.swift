@@ -29,6 +29,10 @@ struct BlockExtents {
            let container = lineRange(of: parent) {
             last = min(last, container.upperBound)
         }
+        // An unclosed fence that ends on blank lines is reported as stopping short of the last of them.
+        if node.kind == .codeBlock, node.isFenced {
+            last = max(last, min(first + node.literalLineCount, lines.lineCount - 1))
+        }
         return first...max(first, last)
     }
 

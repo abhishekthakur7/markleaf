@@ -15,11 +15,12 @@ final class HeldPicture {
     private let onFailure: Report
     private let onNewVersion: Report
     private var holders: [ObjectIdentifier: (width: CGFloat, onArrival: (IOSurface) -> Void)] = [:]
-    /// The load under way, or the last one if it came to nothing.
-    private var loading: (version: ImageCache.FileVersion, width: CGFloat, task: Task<Void, Never>)?
+    private var loading: (width: CGFloat, task: Task<Void, Never>)?
+    /// Of the last load that came to nothing, which is not made again while it would be the same.
+    private var failure: (version: ImageCache.FileVersion, width: CGFloat)?
     private var image: IOSurface?
     private var sharpWidth: CGFloat = 0
-    /// Of the picture that was last given out, or that `noteVersion` found.
+    /// Of the picture that was last given out, or that was noted.
     private var version: ImageCache.FileVersion?
 
     /// `onFailure` is given the state the file was in when it was asked for.
@@ -32,16 +33,15 @@ final class HeldPicture {
         self.onNewVersion = onNewVersion
     }
 
-    /// Call before reading from the file anything that has to suit the picture. `onNewVersion` is
-    /// called, never from within `hold`, before a picture of the file in another state is given out.
-    func noteVersion() -> ImageCache.FileVersion {
-        let current = ImageCache.FileVersion(url)
+    /// Call with the state of the file that anything read from it which has to suit the picture was
+    /// read from. `onNewVersion` is called, never from within `hold`, before a picture of the file in
+    /// another state is given out.
+    func note(_ current: ImageCache.FileVersion) {
         if version != current {
             image = nil
             sharpWidth = 0
             version = current
         }
-        return current
     }
 
     /// Gives the picture that is at hand, and passes one to `onArrival` once it has been loaded, if that
@@ -56,18 +56,20 @@ final class HeldPicture {
         // A view made anew, as on entering editing, shows what the last one did for as long as that
         // is kept, whatever has happened to the file since.
         if image == nil || sharpWidth < wanted {
-            let shown = version ?? ImageCache.FileVersion(url)
-            version = shown
-            if let cached = ImageCache.shared.cachedPicture(of: shown), image == nil || cached.sharpWidth > sharpWidth {
+            if version == nil {
+                // Without an answer at once there is nothing to look up, and loading finds out.
+                FileRead.start(of: url, ImageCache.FileVersion.init) { [weak self] in
+                    self?.version = self?.version ?? $0
+                }
+            }
+            if let version, let cached = ImageCache.shared.cachedPicture(of: version),
+               image == nil || cached.sharpWidth > sharpWidth {
                 image = cached.image
                 sharpWidth = cached.sharpWidth
             }
         }
-        if wanted > 0, image == nil || sharpWidth < wanted {
-            let current = ImageCache.FileVersion(url)
-            if loading.map({ $0.version != current || $0.width < wanted }) ?? true {
-                startLoading(current, sharpAt: wanted)
-            }
+        if wanted > 0, image == nil || sharpWidth < wanted, loading.map({ $0.width < wanted }) ?? true {
+            startLoading(sharpAt: wanted)
         }
         return image
     }
@@ -77,23 +79,32 @@ final class HeldPicture {
         guard holders.isEmpty else { return }
         loading?.task.cancel()
         loading = nil
+        failure = nil
         image = nil
         sharpWidth = 0
     }
 
-    private func startLoading(_ requested: ImageCache.FileVersion, sharpAt width: CGFloat) {
+    private func startLoading(sharpAt width: CGFloat) {
         loading?.task.cancel()
-        loading = (requested, width, Task { [weak self, url, load] in
+        loading = (width, Task { [weak self, url, load] in
+            let requested = await FileRead.value(of: url, ImageCache.FileVersion.init)
+            guard !Task.isCancelled else { return }
+            if let failure = self?.failure, failure.version == requested, failure.width >= width {
+                self?.loading = nil
+                return
+            }
             let loaded = await load(url, width)
             guard let self, !Task.isCancelled else { return }
+            loading = nil
             guard let loaded else {
+                failure = (requested, width)
                 // A picture that is there already stays when there is no sharper one to be had.
                 if image == nil {
                     onFailure(requested)
                 }
                 return
             }
-            loading = nil
+            failure = nil
             image = loaded.image
             sharpWidth = loaded.sharpWidth
             if version != loaded.version {

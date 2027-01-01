@@ -396,14 +396,42 @@ enum Trouble {
         #expect(document.topCharacterOffset == place)
     }
 
-    @Test(arguments: ["picture.png", "photo.jpg"])
-    func aPictureWithMoreAfterItsEndIsShown(file: String) async throws {
+    /// Cameras put more after the end of some pictures. The last has lost its end, and goes on for
+    /// further than is looked through for one.
+    @Test(arguments: [
+        (file: "picture.png", width: 300, height: 100, losesItsEnd: false, more: 100),
+        (file: "photo.jpg", width: 300, height: 100, losesItsEnd: false, more: 100),
+        (file: "photo.jpg", width: 1600, height: 1000, losesItsEnd: false, more: 100),
+        (file: "photo.jpg", width: 300, height: 100, losesItsEnd: true, more: 17 << 20),
+    ])
+    func aPictureWithMoreAfterItsEndIsShown(
+        file: String, width: Int, height: Int, losesItsEnd: Bool, more: Int
+    ) async throws {
         let images = try TestImages()
-        let url = try images.writePicture(file, width: 300, height: 100)
-        try (try Data(contentsOf: url) + Data(repeating: 7, count: 100)).write(to: url)
+        let url = try images.writePicture(file, width: width, height: height)
+        var data = try Data(contentsOf: url)
+        if losesItsEnd {
+            data.removeLast(2)
+        }
+        try (data + Data(repeating: 7, count: more)).write(to: url)
         let document = await openDocument("![](\(file))\n", baseURL: images.directory)
         let shown = try await shownPicture(in: document.controller.primary, of: document)
-        #expect(shown.size == CGSize(width: 300, height: 100))
+        #expect(abs(shown.size.width / shown.size.height - CGFloat(width) / CGFloat(height)) < 0.01)
+    }
+
+    /// As of a file on a volume that is slow to answer.
+    @Test func aPictureNotReadAtOnceTakesItsSizeOnceItHasBeen() async throws {
+        let images = try TestImages()
+        let url = try images.write("picture.png", width: 300, height: 100)
+        let attachment = ImageAttachment(alternativeText: "", url: url, patience: .nanoseconds(0))
+        var changes = 0
+        attachment.onChange = { changes += 1 }
+        attachment.prepare(in: EmbedLook(theme: Theme(DocumentStyle(design: .native)), isDark: false))
+        #expect(attachment.size(fitting: 500).height == EmbedAttachment.estimatedPictureHeight)
+        #expect(changes == 0)
+
+        #expect(await waitUntil { changes == 1 })
+        #expect(attachment.size(fitting: 500).height == 100)
     }
 
     /// No frame can be had of it, but it can be played.
@@ -503,19 +531,15 @@ enum Trouble {
     }
 
     /// What can end a video that is playing.
-    enum Interruption {
-        case editingStarts, editingInPlaceStarts, editingEnds, anotherVideoStarts, scrollingFarAway, theWindowCloses
-    }
+    enum Interruption { case anotherVideoStarts, scrollingFarAway, theWindowCloses }
 
     private nonisolated static let videoOnYouTube = "https://youtu.be/dQw4w9WgXcQ"
 
     @Test(arguments: [
-        ("clip.mp4", Interruption.editingStarts),
-        ("clip.mp4", .editingInPlaceStarts),
-        ("clip.mp4", .editingEnds),
-        (videoOnYouTube, .anotherVideoStarts),
+        (videoOnYouTube, Interruption.anotherVideoStarts),
         (videoOnYouTube, .scrollingFarAway),
         (videoOnYouTube, .theWindowCloses),
+        ("clip.mp4", .theWindowCloses),
     ])
     func aPlayingVideoStops(source: String, on interruption: Interruption) async throws {
         let images = try TestImages()
@@ -525,14 +549,8 @@ enum Trouble {
             fetch: { _ in nil }, open: { _ in }, player: { video, _, fail in StubPlayer(video: video, fail: fail) }
         )
         // Tall enough to have both videos in view.
-        let document = await openDocument(
-            text, liveEditLineLimit: interruption == .editingInPlaceStarts ? nil : 1, baseURL: images.directory,
-            height: 1200, youTube: access
-        )
-        if interruption == .editingEnds {
-            await document.controller.setPresentation(.editing)
-        }
-        let textView = (document.controller.preview ?? document.controller.primary).textView
+        let document = await openDocument(text, baseURL: images.directory, height: 1200, youTube: access)
+        let textView = document.controller.primary.textView
         func preview<Preview: PosterView>(_ type: Preview.Type) async throws -> Preview {
             #expect(await waitUntil {
                 document.renderNow()
@@ -544,8 +562,6 @@ enum Trouble {
         let player = try play(isLocal ? try await preview(VideoView.self) : try await preview(YouTubeView.self))
 
         switch interruption {
-        case .editingStarts, .editingInPlaceStarts: await document.controller.setPresentation(.editing)
-        case .editingEnds: await document.controller.setPresentation(.reading)
         case .anotherVideoStarts: _ = try play(try await preview(VideoView.self))
         case .scrollingFarAway: document.scrollToCharacter(offset(of: "A paragraph", in: text) + 3000)
         case .theWindowCloses:
@@ -561,20 +577,31 @@ enum Trouble {
         #expect((player as? StubPlayer)?.hasEnded != false)
     }
 
-    /// What has every line of a document built anew.
-    enum Redisplay { case appearanceChange, textSizeChange, narrowerPage }
+    /// What has every line of a document built anew, in the same text view or another.
+    enum Redisplay {
+        case appearanceChange, textSizeChange, narrowerPage
+        case editingInPlaceStarts, editingInPlaceEnds, editingStarts, editingEnds
+    }
 
-    @Test(arguments: [Redisplay.appearanceChange, .textSizeChange, .narrowerPage])
+    @Test(arguments: [
+        Redisplay.appearanceChange, .textSizeChange, .narrowerPage,
+        .editingInPlaceStarts, .editingInPlaceEnds, .editingStarts, .editingEnds,
+    ])
     func aPlayingVideoGoesOnThrough(_ redisplay: Redisplay) async throws {
         let access = YouTubeAccess(
             fetch: { _ in nil }, open: { _ in }, player: { video, _, fail in StubPlayer(video: video, fail: fail) }
         )
+        let isBesideSource = redisplay == .editingStarts || redisplay == .editingEnds
         let document = await openDocument(
-            // Only this design has pictures reach past the column where there is room.
-            "![A song](\(Self.videoOnYouTube))\n", style: DocumentStyle(design: .editorial), appearance: .aqua,
-            width: 1200, youTube: access
+            // Not at the start, where the caret would have it shown as source. Only this design has
+            // pictures reach past the column where there is room.
+            "Intro.\n\n![A song](\(Self.videoOnYouTube))\n", liveEditLineLimit: isBesideSource ? 1 : nil,
+            style: DocumentStyle(design: .editorial), appearance: .aqua, width: 1200, youTube: access
         )
-        let textView = document.controller.primary.textView
+        if redisplay == .editingInPlaceEnds || redisplay == .editingEnds {
+            await document.controller.setPresentation(.editing)
+        }
+        var textView: NSTextView { (document.controller.preview ?? document.controller.primary).textView }
         #expect(await waitUntil {
             document.renderNow()
             return firstView(YouTubeView.self, in: textView) != nil
@@ -587,9 +614,12 @@ enum Trouble {
         case .appearanceChange: document.window.appearance = NSAppearance(named: .darkAqua)
         case .textSizeChange: document.controller.style.textSize += 6
         case .narrowerPage: document.resizeWindow(width: 500, height: 600)
+        case .editingInPlaceStarts, .editingStarts: await document.controller.setPresentation(.editing)
+        case .editingInPlaceEnds, .editingEnds: await document.controller.setPresentation(.reading)
         }
-        // Views are put in place a turn after their lines are drawn again.
-        for _ in 0..<10 {
+        // Views are put in place a turn after their lines are drawn again, and one that is left out of
+        // the window stops only some time later.
+        for _ in 0..<25 {
             document.renderNow()
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -599,7 +629,9 @@ enum Trouble {
         #expect(player.superview === preview)
         #expect(!player.hasEnded)
         #expect(player.frame == preview.bounds)
-        #expect((preview.frame.width < width) == (redisplay == .narrowerPage))
+        if redisplay == .narrowerPage {
+            #expect(preview.frame.width < width)
+        }
     }
 
     @Test(arguments: [

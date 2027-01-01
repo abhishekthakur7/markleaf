@@ -116,6 +116,20 @@ extension DocumentProbe {
         > > \tquoted
         > >     inQuote
         > > ```
+
+        A quote's marker and an item's indentation each take part of the tab after them.
+
+        > ```
+        >\t\tsplitByQuote
+        >       spacedInQuote
+        > ```
+
+        - item
+
+          ```
+        \tsplitByItem
+            spacedInItem
+          ```
         """
 
     @Test(arguments: zip([DocumentStyle.Design.native, .editorial, .native], [EditorMode.read, .live, .source]))
@@ -128,7 +142,7 @@ extension DocumentProbe {
         }
         for (tabbed, spaced) in [
             ("alpha", "beta"), ("gamma", "delta"), ("omega", "psi"), ("indented", "spaced"), ("listed", "inList"),
-            ("quoted", "inQuote"),
+            ("quoted", "inQuote"), ("splitByQuote", "spacedInQuote"), ("splitByItem", "spacedInItem"),
         ] {
             #expect(abs(try position(of: tabbed).x - position(of: spaced).x) < 0.1, "\(tabbed)")
         }

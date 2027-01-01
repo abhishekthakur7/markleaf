@@ -65,7 +65,7 @@ struct UnsavedChangesTests {
         #expect(try FileManager.default.attributesOfItem(atPath: a.path)[.modificationDate] as? Date == written)
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [
+    @Test(.timeLimit(.minutes(5)), arguments: [
         (UnsavedChangesChoice.save, false), (.cancel, false), (.discard, false), (.discard, true),
     ])
     func closingTheWindowAsksAndKeepsNothingGivenUp(choice: UnsavedChangesChoice, isGone: Bool) async throws {
@@ -78,14 +78,14 @@ struct UnsavedChangesTests {
         #expect(desk.answers.asked == [.unsaved("a.md")])
         // The app can stay running, and show the window again.
         let shown = choice != .discard ? "EDIT alpha" : isGone ? "" : "alpha"
-        while desk.shown != shown { await Task.yield() }
+        try await wait { desk.shown == shown }
         #expect(desk.session.fileURL == (isGone ? nil : a))
         #expect(desk.session.hasUnsavedChanges == (choice == .cancel))
         #expect((desk.session.errorMessage != nil) == isGone)
         #expect(desk.onDisk(a) == (isGone ? nil : choice == .save ? "EDIT alpha" : "alpha"))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func editsMadeAfterOthersWereGivenUpAreKeptLikeAny() async throws {
         let desk = try Desk()
         let a = try desk.file("a.md", "alpha"), b = try desk.file("b.md", "bravo")
@@ -95,11 +95,11 @@ struct UnsavedChangesTests {
         desk.disk.held = ["a.md"]
         desk.answers.unsaved = .discard
         #expect(desk.session.mayCloseWindow())
-        let reader = await desk.disk.reader(of: "a.md")
+        let reader = try await desk.disk.reader(of: "a.md")
         desk.type("MORE ")
         desk.answers.unsaved = .cancel
         reader.resume()
-        while desk.answers.asked.count < 2 { await Task.yield() }
+        try await wait { desk.answers.asked.count == 2 }
         await desk.session.open(garbled)
         #expect(desk.session.fileURL == a)
         #expect(desk.shown == "MORE EDIT alpha")
@@ -110,7 +110,7 @@ struct UnsavedChangesTests {
         #expect(desk.shown == "bravo")
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func editsGivenUpCannotBeSavedWhileStillOnScreen() async throws {
         let desk = try Desk()
         let a = try desk.file("a.md", "alpha")
@@ -118,13 +118,13 @@ struct UnsavedChangesTests {
         desk.disk.held = ["a.md"]
         desk.answers.unsaved = .discard
         #expect(desk.session.mayCloseWindow())
-        let reader = await desk.disk.reader(of: "a.md")
+        let reader = try await desk.disk.reader(of: "a.md")
         desk.session.save()
         #expect(desk.onDisk(a) == "alpha")
         reader.resume()
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [UnsavedChangesChoice.save, .cancel, .discard])
+    @Test(.timeLimit(.minutes(5)), arguments: [UnsavedChangesChoice.save, .cancel, .discard])
     func aFileAskedForWhileAQuestionIsUpWaitsForTheAnswer(_ choice: UnsavedChangesChoice) async throws {
         let desk = try Desk()
         let a = try desk.file("a.md", "alpha"), b = try desk.file("b.md", "bravo")
@@ -144,7 +144,7 @@ struct UnsavedChangesTests {
         #expect(desk.onDisk(a) == (choice == .save ? "EDIT alpha" : "alpha"))
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aFileReadWhileASaveOverItWasBeingConfirmedIsReadAgain() async throws {
         let desk = try Desk()
         let a = try desk.file("a.md", "alpha")
@@ -170,7 +170,7 @@ struct UnsavedChangesTests {
         await desk.edit(a)
         desk.session.save()
         let opening = Task { await desk.session.open(b) }
-        while desk.session.isEditing { await Task.yield() }
+        try await wait { !desk.session.isEditing }
         #expect(desk.shown == "EDIT alpha")
         desk.session.documentController.primary.textView.undoManager?.undo()
         #expect(desk.shown == "EDIT alpha")

@@ -51,12 +51,20 @@ extension Reparse {
         return stop > start ? NSRange(location: start, length: stop - start) : nil
     }
 
-    /// Leaves out the blocks the change touches and moves those after it along.
-    fileprivate static func provisional(_ document: ParsedDocument, after change: TextChange) -> Reparse {
+    /// Leaves out the blocks whose lines the change altered and moves those after it along. A block
+    /// keeps its lines when the change is clear of them and they still begin and end where lines of
+    /// `text` do. Whether it has grown or become something else, only a full parse will tell.
+    fileprivate static func provisional(
+        _ document: ParsedDocument, after change: TextChange, in text: NSString
+    ) -> Reparse {
         let blocks = document.blocks
         let delta = change.lengthDelta
-        let touched = blocks.partitioningIndex { $0.range.upperBound >= change.range.location }
-        let following = max(touched, blocks.partitioningIndex { $0.range.location > change.range.upperBound })
+        let touched = blocks.partitioningIndex {
+            $0.range.upperBound > change.range.location || !text.startsLine(at: $0.range.upperBound)
+        }
+        let following = max(touched, blocks.partitioningIndex {
+            $0.range.location >= change.range.upperBound && text.startsLine(at: $0.range.location + delta)
+        })
         var standIn = ParsedDocument(
             blocks: blocks[..<touched] + blocks[following...].lazy.map { $0.moved(by: delta) },
             linkDefinitions: nil
@@ -99,13 +107,22 @@ extension MarkdownParser {
                 return partial
             }
         }
-        guard text.length <= allowance else { return .provisional(document, after: change) }
+        guard text.length <= allowance else { return .provisional(document, after: change, in: text) }
         let fresh = parse(text as String)
         return Reparse(
             change: change,
             document: fresh,
             changedRange: Reparse.changedRange(from: document.blocks[...], to: fresh.blocks[...], change: change, end: text.length)
         )
+    }
+}
+
+private extension NSString {
+    /// Whether a line starts at `location`, or would if text followed.
+    func startsLine(at location: Int) -> Bool {
+        guard location > 0 else { return true }
+        let previous = character(at: location - 1)
+        return previous == 0x0A || previous == 0x0D && (location == length || character(at: location) != 0x0A)
     }
 }
 

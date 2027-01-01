@@ -1,16 +1,23 @@
 import Foundation
 import MarkdownCore
 
-/// Which blocks show their syntax: those that the selection touches, and the one holding the match
-/// that the find bar is showing.
+/// Which blocks show their syntax: those that the selection touches, and those holding the match
+/// that the finder showed last.
 struct SyntaxReveal {
-    /// The match, which the find bar does not select.
+    /// The match, which the finder does not select while its bar is open.
     var match: NSRange?
     /// The text that those blocks take up.
     private var ranges: [NSRange] = []
 
     func includes(_ block: Block) -> Bool {
         ranges.contains { NSIntersectionRange($0, block.range).length > 0 }
+    }
+
+    /// Whether `selection` touches none of the blocks of the match, if there is one.
+    func isMatchLeft(by selection: NSRange, in text: NSString, parsedAs document: ParsedDocument) -> Bool {
+        guard let match, let shown = Self.target(of: match, in: text, parsedAs: document) else { return false }
+        guard let selected = Self.target(of: selection, in: text, parsedAs: document) else { return true }
+        return NSIntersectionRange(selected, shown).length == 0
     }
 
     /// Reveals the blocks at `selection` and at the match, if any, and returns what has to be drawn

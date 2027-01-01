@@ -8,9 +8,6 @@ final class FigureView: NSView {
     private var caption: Caption?
     private let parts: (CGFloat) -> Parts
     private var captionView: CaptionView?
-    /// The text view that asked for this one, and whether it could be edited then.
-    weak var host: NSView?
-    var isForEditing = false
 
     init(picture: NSView, caption: Caption?, label: String, parts: @escaping (CGFloat) -> Parts) {
         self.picture = picture

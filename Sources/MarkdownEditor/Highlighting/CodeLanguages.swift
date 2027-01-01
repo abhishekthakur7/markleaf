@@ -269,9 +269,10 @@ extension CodeLanguage {
     /// An element whose content is in another language, which only its end tag ends.
     private static func element(_ name: String, holding language: CodeLanguage) -> CodeRegion {
         CodeRegion(
-            CodePattern("<" + name), ">", .keyword, .code(tag), when: .wholeName, spansLines: true,
+            CodePattern("<" + name, ignoresCase: true), ">", .keyword, .code(tag), when: .wholeName, spansLines: true,
             then: CodeRegion(
-                "", CodePattern("</\(name)>"), .keyword, .code(language), spansLines: true, binding: .always
+                "", CodePattern("</" + name, ignoresCase: true), nil, .code(language), spansLines: true,
+                binding: .endTag
             )
         )
     }

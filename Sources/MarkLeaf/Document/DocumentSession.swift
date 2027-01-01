@@ -41,6 +41,8 @@ final class DocumentSession {
     @ObservationIgnored var showWindow: () -> Void = {}
     /// The file asked for last, until it is shown or given up.
     private var pendingOpen: (name: String, isSlow: Bool)?
+    /// Files asked for along with another, which the reader is told of once that one is settled.
+    @ObservationIgnored private var leftOut: [String] = []
     private let prompts: any ReaderPrompts
     private let read: Read
     /// How long an open goes unremarked, so that a quick one does not flash a notice.
@@ -107,6 +109,13 @@ final class DocumentSession {
         showWindow()
     }
 
+    /// Opens the first of files asked for together, since the window shows one.
+    func open(firstOf urls: [URL]) async {
+        guard let first = urls.first else { return }
+        leftOut += urls.dropFirst().map(\.lastPathComponent)
+        await open(first)
+    }
+
     /// Has `url` take the document's place. The task returned ends when no file is left on its way.
     @discardableResult
     private func request(_ url: URL) -> Task<Void, Never> {
@@ -123,9 +132,24 @@ final class DocumentSession {
             opening = nil
             waiting?.cancel()
             pendingOpen = nil
+            reportLeftOut()
         }
         opening = task
         return task
+    }
+
+    private func reportLeftOut() {
+        guard let last = leftOut.last else { return }
+        let quoted = leftOut.map { "“\($0)”" }
+        let subject = switch leftOut.count {
+        case 1: "“\(last)” was"
+        case 2, 3: "\(quoted.dropLast().joined(separator: ", ")) and \(quoted[quoted.count - 1]) were"
+        default: "\(leftOut.count) other files were"
+        }
+        let message = "Only one file can be open at a time, so \(subject) not opened."
+        // The one that was to be opened may have failed, and that is still to be said.
+        errorMessage = [errorMessage, message].compactMap(\.self).joined(separator: "\n\n")
+        leftOut = []
     }
 
     private func startWaiting() {
@@ -219,11 +243,11 @@ final class DocumentSession {
         do {
             next = try result.get()
         } catch {
-            errorMessage = error.localizedDescription
             // Better no document than one that passes given up edits off as its own.
             if changes == .givenUp {
                 await closeDocument()
             }
+            errorMessage = error.localizedDescription
             return
         }
         // A file asked for while it is on screen stays as the reader has it.

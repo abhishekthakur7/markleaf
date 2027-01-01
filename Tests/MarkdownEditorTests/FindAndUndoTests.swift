@@ -136,12 +136,23 @@ private func choose(_ action: String, in document: DocumentProbe) -> Bool {
         await document.controller.setPresentation(.reading)
         #expect(try await isMatchInView())
 
-        // Closed with the top of the view inside the block, which is to stay in view.
-        document.scrollToCharacter((text as NSString).lineRange(for: match).location)
+        // Closing selects the match, which keeps it shown.
         document.controller.performFind(.hideFindInterface)
+        #expect(try await isMatchInView())
+        // The selection moved away with the top of the view inside the block, which is to stay in view.
+        document.scrollToCharacter((text as NSString).lineRange(for: match).location)
+        document.placeCaret(at: 0)
         try await document.settle()
         #expect(!document.displayedText.contains(block))
         #expect(document.topCharacterOffset == offset(of: block, in: text))
+
+        document.controller.performFind(.nextMatch)
+        #expect(try await isMatchInView())
+        document.controller.performFind(.nextMatch)
+        try await document.settle()
+        #expect(!document.displayedText.contains(block))
+        document.controller.performFind(.previousMatch)
+        #expect(try await isMatchInView())
         #expect(!isChanged)
         #expect(document.controller.text == text)
     }

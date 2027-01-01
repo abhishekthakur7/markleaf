@@ -5,7 +5,7 @@ public struct Block: Sendable, Equatable {
     public internal(set) var range: NSRange
     public let quoteDepth: Int
     /// Syntax that a rendered view hides: emphasis delimiters, heading markers, fences, link targets,
-    /// backslashes that escape.
+    /// backslashes that escape or break a line.
     public internal(set) var hiddenRanges: [NSRange]
     private var listFromStart: ListFromBlockStart?
     public internal(set) var spans: [InlineSpan]
@@ -67,6 +67,16 @@ private final class ListFromBlockStart: Sendable, Equatable {
 }
 
 extension Block {
+    /// Where a rendered view does not show the source as it is, with what it shows there: nothing
+    /// for the hidden ranges, and the character of each reference. Sorted by where they start.
+    public var replacements: [(range: NSRange, text: String)] {
+        let references: [(range: NSRange, text: String)] = spans.compactMap { span in
+            guard case .character(let character) = span.style else { return nil }
+            return (span.range, character)
+        }
+        return (hiddenRanges.map { ($0, "") } + references).sorted { $0.range.location < $1.range.location }
+    }
+
     func matches(_ other: Block, movedBy delta: Int) -> Bool {
         guard range == other.range.moved(by: delta),
               quoteDepth == other.quoteDepth,
@@ -127,6 +137,7 @@ private extension BlockKind {
     func matches(_ other: BlockKind, movedBy delta: Int) -> Bool {
         if case .codeBlock(let mine) = self, case .codeBlock(let theirs) = other {
             return mine.language == theirs.language && mine.contentRange == theirs.contentRange.moved(by: delta)
+                && mine.splitTabColumns == theirs.splitTabColumns
         }
         return self == other
     }

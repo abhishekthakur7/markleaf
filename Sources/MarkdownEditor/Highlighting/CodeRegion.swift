@@ -65,7 +65,8 @@ final class CodeRegion: Sendable {
         case none
         /// Unless a backslash is before it.
         case unlessEscaped
-        case always
+        /// The mark starts an end tag and must have all of its name. The tag is left for the code around to read.
+        case endTag
     }
 
     let open: CodePattern
@@ -124,6 +125,7 @@ final class CodeRegion: Sendable {
     func closes(at index: Int, in line: ArraySlice<UInt16>) -> Bool {
         guard let close, close.matches(at: index, in: line) else { return false }
         let end = index + close.units.count
+        if binding == .endTag { return endsTagName(end, in: line) }
         return condition != .caseStatement || end == line.endIndex || !line[end].isWordPart
     }
 
@@ -153,7 +155,7 @@ final class CodeRegion: Sendable {
         case .startsValue:
             return isValueStart(index, in: line)
         case .wholeName:
-            return unit(next).map { $0.isBlank || $0 == .init(ascii: ">") || $0 == .init(ascii: "/") } ?? true
+            return endsTagName(next, in: line)
         case .dollarTagOrName:
             return learnedClose(openingAt: index, in: line) != nil && !isName(at: index, in: line)
         case .single:
@@ -221,6 +223,11 @@ final class CodeRegion: Sendable {
              .shellComment, .caseStatement, .startsLine, .startsValue, .wholeName:
             return nil
         }
+    }
+
+    private func endsTagName(_ index: Int, in line: ArraySlice<UInt16>) -> Bool {
+        index >= line.endIndex || line[index].isBlank || line[index] == .init(ascii: ">")
+            || line[index] == .init(ascii: "/")
     }
 
     /// Whether `index` starts its line or comes after a blank or one of `marks`.

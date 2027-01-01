@@ -89,11 +89,13 @@ final class ImageCache {
 
     /// Nothing is kept unless the file stayed in one state from before it was read until after.
     private func picture(of url: URL, sharpAt width: CGFloat, madeBy make: () async -> Decoded?) async -> Picture? {
-        let version = FileVersion(url)
+        let version = await FileRead.value(of: url, FileVersion.init)
         if let cached = cachedPicture(of: version), cached.sharpWidth >= width {
             return cached
         }
-        guard !Task.isCancelled, let made = await make(), FileVersion(url) == version else { return nil }
+        guard !Task.isCancelled, let made = await make(),
+              await FileRead.value(of: url, FileVersion.init) == version
+        else { return nil }
         keep(made, for: version)
         return (made.image, version, made.sharpWidth)
     }

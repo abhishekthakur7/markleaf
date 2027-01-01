@@ -106,6 +106,7 @@ struct ParagraphRenderer {
 
     private func textParagraph(_ output: NSMutableAttributedString, request: Request, block: Block) -> StyledParagraph {
         let whole = NSRange(location: 0, length: output.length)
+        let referenceRests = request.showsSyntax ? [] : output.showCharacters(of: block, lineAt: request.range)
         let metadata = request.showsSyntax ? nil : request.place.metadata(in: theme)
         metadata?.prepare(output)
         let style = metadata?.text ?? theme.text(of: block)
@@ -127,13 +128,16 @@ struct ParagraphRenderer {
             putInBox(paragraph, &decoration, request: request, block: block, text: style, nesting: nesting)
         }
         if block.isSetAsCode {
-            style.setTabStops(of: paragraph)
+            style.setTabStops(of: paragraph, first: request.place.columnsLeftOfSplitTab ?? TextStyle.tabColumns)
         }
 
         // The order matters: each step overrides or measures what those before it set.
         for span in block.spans where metadata == nil || span.style != .emphasis {
             guard let range = request.rangeInLine(span.range) else { continue }
             apply(span.style, to: output, range: range, in: style)
+        }
+        for range in referenceRests {
+            hide(output, range: range)
         }
         for token in request.codeTokens {
             output.addAttribute(.foregroundColor, value: theme.codeColors[token.kind], range: token.range)
@@ -197,7 +201,9 @@ struct ParagraphRenderer {
     private func decoration(of request: Request, in nesting: Nesting) -> Decoration {
         var decoration = Decoration(indent: nesting.indent, spaceAbove: request.place.space(in: theme), outset: outset)
         decoration.quoteBars = request.place.quoteBars(in: theme, outset: outset)
+        // A picture's source, shown as text, is set from the left as code is.
         decoration.isRightToLeft = request.place.isRightToLeft
+            && !(request.showsSyntax && request.place.block?.isSetAsCode == true)
         if !request.showsSyntax, let list = nesting.list {
             decoration.markers = list.markers.filter { NSLocationInRange($0.range.location, request.range) }.map { marker in
                 var checkbox = marker.checkbox
@@ -312,6 +318,7 @@ struct ParagraphRenderer {
             if let block = request.place.block, case let nesting = Nesting(of: block, in: theme, outset: outset), nesting.isNested {
                 decoration = self.decoration(of: request, in: nesting)
                 decoration.hasNoText = true
+                paragraph.baseWritingDirection = decoration.isRightToLeft ? .rightToLeft : .leftToRight
                 keepToColumn(paragraph)
                 indent(paragraph, by: nesting.indent)
             }
@@ -372,6 +379,8 @@ struct ParagraphRenderer {
             output.addAttributes([.font: code.font, .inlineCode: code.box, .kern: 0], range: range)
         case .strikethrough:
             output.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+        case .character:
+            break
         case .link:
             output.addAttributes(
                 [.underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: theme.linkUnderline], range: range

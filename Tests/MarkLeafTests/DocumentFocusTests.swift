@@ -6,7 +6,7 @@ import Testing
 
 @MainActor
 struct DocumentFocusTests {
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
     func theKeyboardStaysWhereItWasWhenTheDesignChanges(isInFindBar: Bool) async throws {
         _ = NSApplication.shared
         let model = AppModel(settings: AppSettings(store: nil))

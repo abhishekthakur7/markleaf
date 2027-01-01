@@ -1,4 +1,5 @@
 import Foundation
+import MarkdownCore
 @testable import MarkdownEditor
 import Testing
 
@@ -9,6 +10,20 @@ import Testing
 
     private func lines(of text: NSString, in range: NSRange) -> [LineHeights.Line] {
         text.lines(in: range).map { LineHeights.Line(length: $0.length, height: height(ofLineOfLength: $0.length)) }
+    }
+
+    @MainActor
+    @Test(arguments: [EditorMode.read, .source])
+    func aLineWithTabsIsEstimatedAsTallAsWithTheSpacesTheyStandFor(mode: EditorMode) {
+        let styler = LineStyler(style: DocumentStyle(design: .native), isDark: false, youTube: .live)
+        func estimate(_ line: String) -> [CGFloat] {
+            let text = "```\n\(String(repeating: line, count: 60))\n```"
+            return styler.estimatedLines(
+                in: NSRange(location: 0, length: text.utf16.count), of: text as NSString,
+                parsedAs: MarkdownParser.parse(text), mode: mode, width: 600
+            ).map(\.height)
+        }
+        #expect(estimate("ab\t") == estimate("ab  "))
     }
 
     @Test(arguments: 1...20)

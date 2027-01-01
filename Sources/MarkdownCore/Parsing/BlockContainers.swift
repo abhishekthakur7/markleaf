@@ -32,6 +32,8 @@ struct BlockContainers {
         var textStart = 0
         /// How many spaces the parser puts before that text, for a tab a container took only part of.
         var addedSpaces = 0
+        /// What the containers leave of a tab they take only part of, before any lazy or code indentation.
+        var columnsLeftOfTab = 0
     }
 
     private let lines: LineIndex
@@ -86,6 +88,7 @@ struct BlockContainers {
         if !opensItem(line) {
             content.ownIndentation = cursor.offset..<cursor.blanksAhead.end
         }
+        content.columnsLeftOfTab = cursor.columnsLeftOfTab
         if matchesAll {
             cursor.skipBlanks()
         }

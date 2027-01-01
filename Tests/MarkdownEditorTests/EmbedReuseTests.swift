@@ -56,11 +56,25 @@ import Testing
             try #require(await waitUntil { document.isSettled })
             document.type(line)
         } else {
+            // A return inside the block's line, which leaves the picture out for now.
+            document.placeCaret(at: line.utf16.count - 1)
             document.type("\n")
         }
         try #require(!document.isSettled)
         try #require(await waitUntil { document.isSettled })
         await expectPicture(height: isRemovedAndTypedAgain ? 300 : 100)
+    }
+
+    /// Taken out to be drawn as source, even until the text is parsed, a playing video would stop.
+    @Test func aVideoStaysShownWhileTypingBelowItInALongDocument() async throws {
+        let line = "![](clip.mp4)\n"
+        let document = await openDocument(
+            line + "\n" + Self.longText.dropFirst("![](picture.png)\n\n".count), mode: .live
+        )
+        document.placeCaret(at: line.utf16.count)
+        document.type("# A heading")
+        try #require(!document.isSettled)
+        #expect(document.displayedText.hasPrefix("\u{FFFC}"))
     }
 
     @Test(arguments: [true, false])

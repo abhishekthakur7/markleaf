@@ -20,10 +20,11 @@ final class VideoAttachment: FigureAttachment {
     }
 
     @MainActor override func loadPicture() {
-        let version = url.map(ImageCache.FileVersion.init)
-        guard let url, url.mayBeRead else {
-            pictureIsMissing(in: version)
-            return
+        guard let url else { return pictureIsMissing(in: nil) }
+        FileRead.start(of: url, { (version: ImageCache.FileVersion($0), mayBeRead: $0.mayBeRead) }) { [weak self] in
+            if !$0.mayBeRead {
+                self?.pictureIsMissing(in: $0.version)
+            }
         }
     }
 
@@ -52,7 +53,7 @@ final class VideoAttachment: FigureAttachment {
     @MainActor private func noPoster(of url: URL, in version: ImageCache.FileVersion) {
         Task {
             // A stream can play although no frame of it can be had, and so can a file of sound alone.
-            let isPlayable = (try? await Self.asset(at: url)?.load(.isPlayable)) == true
+            let isPlayable = (try? await FileRead.value(of: url) { Self.asset(at: $0) }?.load(.isPlayable)) == true
             if url.isFileURL {
                 if !isPlayable {
                     pictureIsMissing(in: version)
@@ -66,7 +67,7 @@ final class VideoAttachment: FigureAttachment {
 
     @MainActor private static func makePoster(of url: URL) async -> ImageCache.Picture? {
         await ImageCache.shared.image(of: url) {
-            guard let asset = asset(at: url) else { return nil }
+            guard let asset = await FileRead.value(of: url, { asset(at: $0) }) else { return nil }
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: 1280, height: 720)

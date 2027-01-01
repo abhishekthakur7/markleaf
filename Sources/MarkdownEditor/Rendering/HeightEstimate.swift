@@ -34,7 +34,7 @@ struct HeightEstimate {
             // The last line fragment includes the empty line after a line end that ends the text.
             guard line.length > 0 else { return LineHeights.Line(length: 0, height: 0) }
             if mode == .source {
-                return LineHeights.Line(length: line.length, height: source.height(of: line.length, in: width))
+                return LineHeights.Line(length: line.length, height: source.height(of: text.columns(of: line), in: width))
             }
             place = place.moved(to: line)
             return LineHeights.Line(length: line.length, height: height(ofRenderedLineAt: place, width: width, outset: outset))
@@ -68,7 +68,8 @@ struct HeightEstimate {
             let padding = theme.codeBox.padding
             guard NSLocationInRange(line.location, content.contentRange) else { return padding.height }
             let margins = nesting.boxMargins
-            var height = code.height(of: line.length, in: width - margins.leading - margins.trailing - 2 * padding.width)
+            let room = width - margins.leading - margins.trailing - 2 * padding.width
+            var height = code.height(of: place.codeColumns, in: room)
             // Without a fence at an edge of the box, the line of code there has the padding.
             if place.beginsBlock { height += theme.codeBoxPadding.top }
             if place.endsBlock { height += theme.codeBoxPadding.bottom }
@@ -76,7 +77,7 @@ struct HeightEstimate {
         case .thematicBreak:
             return theme.ruleHeight
         case .table, .media, .html:
-            return code.height(of: line.length, in: column)
+            return code.height(of: place.codeColumns, in: column)
         }
     }
 }

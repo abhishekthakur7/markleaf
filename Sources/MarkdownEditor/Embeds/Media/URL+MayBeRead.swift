@@ -19,3 +19,9 @@ extension URL {
         return isFound ? info : nil
     }
 }
+
+extension stat {
+    /// The content is elsewhere, as with a file in iCloud Drive that has not been downloaded, and
+    /// reading it waits until it has been fetched.
+    var isDataless: Bool { st_flags & UInt32(SF_DATALESS) != 0 }
+}

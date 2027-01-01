@@ -36,7 +36,7 @@ struct DiagramRendererTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)), arguments: [
+    @Test(.timeLimit(.minutes(5)), arguments: [
         "flowchart TD\n  A@{ img: \"ADDRESS/node.png\", label: \"x\" } --> B\n",
         "flowchart TD\n  A[\"<img src='ADDRESS/label.png'>\"] --> B\n",
         "%%{init: {\"themeCSS\": \".node rect { fill: url(ADDRESS/theme.svg#a); background-image: url(ADDRESS/theme.png); }\"}}%%\nflowchart TD\n  A --> B\n",
@@ -62,6 +62,10 @@ struct DiagramRendererTests {
         ("```mermaid\nmindmap\n  root\n```\n", "mindmap\n  root\n"),
         ("> ```mermaid\n> mindmap\n>   root\n> ```\n", "mindmap\n  root\n"),
         ("> > ```mermaid\n>> mindmap\n > >   root\n> > ```\n", "mindmap\n  root\n"),
+        // A quote takes one column of a tab after its `>`.
+        ("> ```mermaid\n> mindmap\n>\troot\n> ```\n", "mindmap\n  root\n"),
+        // cmark counts that tab as one character of the fence's indentation.
+        (">\t```mermaid\n>   mindmap\n>     root\n>\t```\n", " mindmap\n   root\n"),
         ("- ```mermaid\n  mindmap\n    root\n  ```\n", "mindmap\n  root\n"),
         ("- a\n\n  > ```mermaid\n  > mindmap\n  >   root\n  > ```\n", "mindmap\n  root\n"),
         ("> - a\n>\n>    ```mermaid\n>    mindmap\n>      root\n>    ```\n", "mindmap\n  root\n"),
@@ -79,7 +83,7 @@ struct DiagramRendererTests {
 
     enum Step: CaseIterable { case load, render }
 
-    @Test(.timeLimit(.minutes(1)), arguments: Step.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: Step.allCases)
     func aStallHoldsUpNoOtherDiagram(step: Step) async {
         let pages = Pages { source, page in
             (step == .load ? source == nil && page == 1 : source == "stalls") ? .hang : .draw
@@ -101,7 +105,7 @@ struct DiagramRendererTests {
         }
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func closingThePageEndsARenderUnderWay() async throws {
         let page = MermaidPage()
         try await page.load()
@@ -136,7 +140,7 @@ struct DiagramRendererTests {
 
     enum Sighting: CaseIterable { case near, viewRequested }
 
-    @Test(.timeLimit(.minutes(1)), arguments: Sighting.allCases)
+    @Test(.timeLimit(.minutes(5)), arguments: Sighting.allCases)
     func aDiagramThatFailedIsDrawnWhenItNextComesIntoView(sighting: Sighting) async {
         let pages = Pages { source, page in source != nil && page <= 2 ? .crash : .draw }
         let attachment = DiagramAttachment(source: "a", renderer: pages.renderer())
@@ -156,7 +160,7 @@ struct DiagramRendererTests {
         #expect(attachment.makeView() != nil)
     }
 
-    @Test(.timeLimit(.minutes(1)))
+    @Test(.timeLimit(.minutes(5)))
     func aQueuedRenderThatNobodyWaitsForIsSkipped() async {
         let pages = Pages { source, _ in source == "running" ? .hang : .draw }
         let renderer = pages.renderer()

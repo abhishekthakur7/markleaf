@@ -16,9 +16,9 @@ extension DocumentProbe {
         frames(ofLineAt: offset) { $0.barFrames }
     }
 
-    /// The bars, bullets, numbers and checkboxes drawn beside the line at `offset`.
+    /// The bars, bullets, numbers, checkboxes and rules drawn for the line at `offset`.
     func decorationFrames(ofLineAt offset: Int) -> [CGRect] {
-        frames(ofLineAt: offset) { $0.barFrames + $0.markerFrames }
+        frames(ofLineAt: offset) { $0.barFrames + $0.markerFrames + [$0.ruleFrame].compactMap(\.self) }
     }
 
     private func frames(ofLineAt offset: Int, _ frames: (DecoratedLayoutFragment) -> [CGRect]) -> [CGRect] {
@@ -141,6 +141,11 @@ private func lineStarts(of text: String) -> [(offset: Int, line: Substring)] {
         ("> quote\n> > nested\n>", "> שלום\n> > עולם\n>"),
         ("1. [ ] task\n2. more", "1. [ ] مهمة\n2. المزيد"),
         ("> - one\n>   two", "> - שלום\n>   world"),
+        // An empty item, a picture and a rule have nothing of their own to tell which way they run.
+        ("- one\n- ", "- שלום\n- "),
+        ("- \n- one", "- \n- שלום"),
+        ("- one\n- ![a](missing.png)", "- שלום\n- ![a](missing.png)"),
+        ("> one\n>\n> ---", "> שלום\n>\n> ---"),
     ])
     func aRightToLeftBlockIsTheMirrorImageOfALeftToRightOne(leftToRight: String, rightToLeft: String) async throws {
         let left = await openDocument(leftToRight)
@@ -159,6 +164,17 @@ private func lineStarts(of text: String) -> [(offset: Int, line: Substring)] {
             let mirroredText = try #require(right.textFrame(ofLineAt: b.offset))
             #expect(abs(width - text.minX - mirroredText.maxX) < 1, "line \(b.line): \(text) \(mirroredText)")
         }
+    }
+
+    /// An empty item above the one that is typed in, and one with another between.
+    @Test(arguments: [("- \n- a\n\nx", 5, 0), ("- a\n- \n- \n\nx", 2, 7)])
+    func anEmptyItemTurnsWithTheTextOfItsList(text: String, letter: Int, emptyItem: Int) async throws {
+        let document = await openDocument(text, mode: .live)
+        document.controller.primary.textView.setSelectedRange(NSRange(location: letter, length: 1))
+        document.type("ש")
+        document.renderNow()
+        let bullet = try #require(document.decorationFrames(ofLineAt: emptyItem).first)
+        #expect(bullet.minX > (try #require(document.textWidth)) / 2)
     }
 
     @Test(arguments: ["- مرحبا", "> שלום", "> - שלום"])

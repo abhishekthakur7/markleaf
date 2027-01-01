@@ -16,8 +16,9 @@ struct EmbedContext {
         guard !reference.isEmpty else { return nil }
         let path = reference.removingPercentEncoding ?? reference
         if path.hasPrefix("/") {
-            return URL(fileURLWithPath: path)
+            return URL(fileURLWithPath: path, isDirectory: false)
         }
-        return baseURL?.appendingPathComponent(path)
+        // Left to find out, both of these would ask the file system whether the path is a folder.
+        return baseURL?.appending(path: path, directoryHint: .notDirectory)
     }
 }

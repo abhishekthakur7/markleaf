@@ -46,19 +46,20 @@ final class Disk {
     }
 
     /// Returns once the held file is being read, which it goes on being until resumed.
-    func reader(of name: String) async -> CheckedContinuation<Void, Never> {
-        while readers[name] == nil { await Task.yield() }
+    func reader(of name: String) async throws -> CheckedContinuation<Void, Never> {
+        try await wait { readers[name] != nil }
         return readers.removeValue(forKey: name)!
     }
 }
 
-/// Lets what can run do so until `condition` holds, or for so long that it is not going to.
+/// Lets what can run do so until `condition` holds, and fails if it is not going to.
 @MainActor
-func wait(until condition: () -> Bool) async throws {
+func wait(until condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
     let deadline = ContinuousClock.now + .seconds(20)
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(1))
     }
+    try #require(condition(), sourceLocation: sourceLocation)
 }
 
 /// Does `action` the way the app does what a menu item or a window button asks: from the run loop,

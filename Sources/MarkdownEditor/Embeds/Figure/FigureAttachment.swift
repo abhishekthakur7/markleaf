@@ -5,7 +5,8 @@ import AppKit
 /// Subclasses give the picture through `makeHeldPicture(of:)` and `pictureSize(fitting:)`, show it in a
 /// view of their own through `makePictureView`, and call `pictureIsMissing` from `loadPicture()` or
 /// later when there is none to show, which puts a notice in its place. Once the file has changed, the
-/// notice coming into view has `loadPicture()` called again.
+/// notice coming into view has `loadPicture()` called again. One that only learns the size later calls
+/// `pictureIsMeasured` then.
 class FigureAttachment: EmbedAttachment {
     let alternativeText: String
     let url: URL?
@@ -13,9 +14,13 @@ class FigureAttachment: EmbedAttachment {
     private let name: String?
     var failureNotice: String { "Could not load \(name ?? "this picture")" }
     private var caption: Caption?
-    private var isMissing = false
-    /// The state of the file that there was no picture to be had from.
-    private var missingVersion: ImageCache.FileVersion?
+    /// Why there is no picture to show, and the state of the file that none was to be had from.
+    private var missing: (isBeingDownloaded: Bool, version: ImageCache.FileVersion?)?
+    private var isMissing: Bool { missing != nil }
+    private var notice: String? {
+        missing.map { $0.isBeingDownloaded ? "Downloading \(name ?? "this picture")…" : failureNotice }
+    }
+    private var isCheckingFile = false
     private var isLoaded = false
     private var fittedWidth: CGFloat?
     /// The one of the views made for this figure that was last set playing.
@@ -72,12 +77,22 @@ class FigureAttachment: EmbedAttachment {
         heldPicture?.release(for: self)
     }
 
-    @MainActor final func pictureIsMissing(in version: ImageCache.FileVersion?) {
-        missingVersion = version
-        guard !isMissing else { return }
-        isMissing = true
-        // The line is being laid out while the attachment loads, and TextKit goes wrong when told
-        // then that it changed.
+    @MainActor final func pictureIsMissing(in version: ImageCache.FileVersion?, isBeingDownloaded: Bool = false) {
+        let isAsBefore = missing?.isBeingDownloaded == isBeingDownloaded
+        missing = (isBeingDownloaded, version)
+        if !isAsBefore {
+            lineDidChange()
+        }
+    }
+
+    @MainActor final func pictureIsMeasured() {
+        missing = nil
+        lineDidChange()
+    }
+
+    /// The line is being laid out while the attachment loads, and TextKit goes wrong when told then
+    /// that it changed.
+    @MainActor private func lineDidChange() {
         if isLoaded {
             onChange?()
         }
@@ -93,11 +108,20 @@ class FigureAttachment: EmbedAttachment {
 
     /// A file that stays as it was is not read again.
     @MainActor private func loadAgainIfChanged() {
-        guard isMissing, let url, url.isFileURL, ImageCache.FileVersion(url) != missingVersion else { return }
-        isMissing = false
+        guard isMissing, !isCheckingFile, let url, url.isFileURL else { return }
+        isCheckingFile = true
+        FileRead.start(of: url, ImageCache.FileVersion.init) { [weak self] version in
+            self?.isCheckingFile = false
+            self?.loadAgain(unlessIn: version)
+        }
+    }
+
+    @MainActor private func loadAgain(unlessIn version: ImageCache.FileVersion) {
+        guard let former = missing, version != former.version else { return }
+        missing = nil
         isLoaded = false
         load()
-        if !isMissing {
+        if missing?.isBeingDownloaded != former.isBeingDownloaded {
             onChange?()
         }
     }
@@ -113,36 +137,31 @@ class FigureAttachment: EmbedAttachment {
     }
 
     @MainActor final override func makeView() -> NSView? {
-        makeFigureView()
-    }
-
-    @MainActor private func makeFigureView() -> FigureView? {
         guard let look else { return nil }
-        let picture: NSView = isMissing
-            ? MissingPictureView(notice: failureNotice, theme: look.theme) { [weak self] in self?.loadAgainIfChanged() }
-            : heldPicture.map { makePictureView(of: $0, theme: look.theme) } ?? NSView()
-        let label = [alternativeText, isMissing ? failureNotice : ""].filter { !$0.isEmpty }.joined(separator: ". ")
+        let picture: NSView = if let missing, let notice {
+            MissingPictureView(notice: notice, theme: look.theme, isAwaited: missing.isBeingDownloaded) { [weak self] in
+                self?.loadAgainIfChanged()
+            }
+        } else {
+            heldPicture.map { makePictureView(of: $0, theme: look.theme) } ?? NSView()
+        }
+        let label = [alternativeText, notice ?? ""].filter { !$0.isEmpty }.joined(separator: ". ")
         let view = FigureView(picture: picture, caption: caption, label: label, parts: parts)
         (picture as? PosterView)?.onPlay = { [weak self, weak view] in self?.playingView = view }
         return view
     }
 
-    /// What is playing goes on when the same text view asks again, as it does when every line is built
-    /// anew. Entering or leaving editing ends it, as does showing the document in another pane.
+    /// What is playing goes on when a text view asks again, as one does when every line is built anew,
+    /// be it the same text view or the one that shows the document from now on.
     final override func view(in host: NSView?) -> NSView? {
-        guard let host else { return makeView() }
-        let isForEditing = (host as? NSText)?.isEditable == true
-        if let playing = playingView, playing.isPlaying {
-            if playing.host === host, playing.isForEditing == isForEditing, !isMissing, let look {
-                playing.restyle(caption: caption, theme: look.theme)
-                return playing
-            }
+        // Without one the view is not going on screen, and what plays stays where it is.
+        guard host != nil, let playing = playingView, playing.isPlaying else { return makeView() }
+        guard !isMissing, let look else {
             playing.stop()
+            return makeView()
         }
-        let view = makeFigureView()
-        view?.host = host
-        view?.isForEditing = isForEditing
-        return view
+        playing.restyle(caption: caption, theme: look.theme)
+        return playing
     }
 
     /// With the origin at the top left of the figure.

@@ -138,7 +138,8 @@ struct NodeReader {
     private func readInlines(of block: SyntaxNode, _ positions: InlinePositions, into leaf: inout Leaf) {
         var literal: [Range<Int>] = []
         collectInlines(in: block, positions, into: &leaf, literal: &literal)
-        hideEscapes(in: positions, outside: leaf.hidden + literal, into: &leaf)
+        readEscapesAndReferences(in: positions, outside: leaf.hidden + literal, into: &leaf)
+        leaf.hidden += positions.breakingBackslashes.map { $0..<($0 + 1) }
     }
 
     /// `literal` gathers where a backslash is a character like any other.
@@ -192,16 +193,19 @@ struct NodeReader {
         leaf.spans.append((inner, .code))
     }
 
-    /// cmark does not say where the escapes were, so they are found in the text. `excluded` is what
-    /// is literal or hidden already.
-    private func hideEscapes(in positions: InlinePositions, outside excluded: [Range<Int>], into leaf: inout Leaf) {
+    /// cmark does not say where the escapes and character references were, so they are found in the
+    /// text. `excluded` is what is literal or hidden already.
+    private func readEscapesAndReferences(
+        in positions: InlinePositions, outside excluded: [Range<Int>], into leaf: inout Leaf
+    ) {
         let excluded = excluded.sorted { $0.lowerBound < $1.lowerBound }
         var passed = 0
         var excludedEnd = 0
         for line in positions.textLines {
             var index = line.startIndex
             while index + 1 < line.endIndex {
-                guard line[index] == UInt8(ascii: "\\"), line[index + 1].isASCIIPunctuation else {
+                let isEscape = line[index] == UInt8(ascii: "\\") && line[index + 1].isASCIIPunctuation
+                guard isEscape || line[index] == UInt8(ascii: "&") else {
                     index += 1
                     continue
                 }
@@ -209,10 +213,19 @@ struct NodeReader {
                     excludedEnd = max(excludedEnd, excluded[passed].upperBound)
                     passed += 1
                 }
-                if index >= excludedEnd {
-                    leaf.hidden.append(index..<(index + 1))
+                let isLiteral = index < excludedEnd
+                if isEscape {
+                    if !isLiteral {
+                        leaf.hidden.append(index..<(index + 1))
+                    }
+                    index += 2
+                } else if !isLiteral, let reference = CharacterReference(after: line[(index + 1)...]) {
+                    let end = index + 1 + reference.length
+                    leaf.spans.append((index..<end, .character(reference.character)))
+                    index = end
+                } else {
+                    index += 1
                 }
-                index += 2
             }
         }
     }

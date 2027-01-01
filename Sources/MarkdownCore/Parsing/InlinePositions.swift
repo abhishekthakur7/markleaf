@@ -21,6 +21,8 @@ struct InlinePositions {
     private let contents: [BlockContainers.LineContent]
     /// The source line each line the parser counted begins in.
     private var countedLines: [Int]
+    /// Where the backslashes that break lines are.
+    private(set) var breakingBackslashes: [Int] = []
 
     /// `blockLines` are the zero-based lines `block` occupies.
     init?(of block: SyntaxNode, lines: LineIndex, blockLines: ClosedRange<Int>, containers: BlockContainers) {
@@ -123,8 +125,10 @@ struct InlinePositions {
     private mutating func enterLine(after lineBreak: SyntaxNode, reached: inout Int) {
         let line = min(max(lines.line(containingUTF8: reached), firstLine), lastLine)
         guard line < lastLine else { return }
-        let isCounted = !(lineBreak.kind == .lineBreak && text(ofLine: line).last == UInt8(ascii: "\\"))
-        if isCounted {
+        let text = text(ofLine: line)
+        if lineBreak.kind == .lineBreak, text.last == UInt8(ascii: "\\") {
+            breakingBackslashes.append(text.endIndex - 1)
+        } else {
             countedLines.append(line + 1)
         }
         reached = textStart(ofLine: line + 1)

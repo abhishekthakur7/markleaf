@@ -51,14 +51,15 @@ struct TextStyle {
     /// How many characters apart the tab stops of code are, as far as CommonMark takes a tab to go.
     static let tabColumns = 4
 
-    /// For a monospaced face. Puts a stop every `tabColumns` characters from where the text of the
-    /// paragraph starts, so it is called once that has its indents.
-    func setTabStops(of paragraph: NSMutableParagraphStyle) {
-        let width = CGFloat(Self.tabColumns) * (" " as NSString).size(withAttributes: attributes).width
+    /// For a monospaced face. Puts the first stop `first` characters from where the text of the
+    /// paragraph starts, fewer than `tabColumns` where part of a tab is used up, and one every
+    /// `tabColumns` after it. It is called once the paragraph has its indents.
+    func setTabStops(of paragraph: NSMutableParagraphStyle, first: Int = tabColumns) {
+        let character = (" " as NSString).size(withAttributes: attributes).width
         // Stops are measured from the side of the text container, not from the indent. Those at the
         // default interval follow on from the last one given.
-        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent + width)]
-        paragraph.defaultTabInterval = width
+        paragraph.tabStops = [NSTextTab(textAlignment: .left, location: paragraph.headIndent + CGFloat(first) * character)]
+        paragraph.defaultTabInterval = CGFloat(Self.tabColumns) * character
     }
 
     /// For text that is only drawn. A line's room beyond its glyphs goes above them, so such text is

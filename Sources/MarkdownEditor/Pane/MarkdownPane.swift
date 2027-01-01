@@ -257,7 +257,7 @@ final class MarkdownPane: NSObject {
         applyTheme()
         textView.appearanceDidChange = { [weak self] in self?.appearanceDidChange() }
         textView.takesClick = { [weak self] in self?.toggleCheckbox(at: $0) ?? false }
-        textView.willScrollRangeToVisible = { [weak self] in self?.findBarWillShow($0) }
+        textView.willShowMatch = { [weak self] in self?.finderWillShow($0) }
 
         embeds.visibleRange = { [weak self] in
             guard let self, mode != .source else { return nil }
@@ -300,10 +300,6 @@ final class MarkdownPane: NSObject {
 
     private func viewDidResize() {
         viewport.keepPlaceThroughReflow { fitToWidth() }
-        // The find bar coming or going is one of these.
-        if reveal.match != nil, !scrollView.isFindBarVisible {
-            revealMatch(nil)
-        }
     }
 
     private func applyTheme() {
@@ -319,12 +315,9 @@ final class MarkdownPane: NSObject {
         let isEditable = mode != .read
         // A find bar goes on offering Replace once the text can no longer be edited, until it is reopened.
         let reopensFindBar = !isEditable && textView.isEditable && scrollView.isFindBarVisible
-        let match = reveal.match
         if reopensFindBar { performFind(.hideFindInterface) }
         textView.isEditable = isEditable
         if reopensFindBar { performFind(.showFindInterface) }
-        // Reopened for its buttons, the bar is still on the same match.
-        reveal.match = match
         fitToWidth()
     }
 
@@ -383,17 +376,16 @@ final class MarkdownPane: NSObject {
         }
     }
 
-    /// The find bar scrolls to each match that it shows. Typing scrolls to the caret, which is empty.
-    private func findBarWillShow(_ range: NSRange) {
-        guard mode != .source, range.length > 0, scrollView.isFindBarVisible else { return }
-        revealMatch(isOutOfSight(range) ? range : nil)
+    private func finderWillShow(_ match: NSRange) {
+        guard mode != .source else { return }
+        revealMatch(isOutOfSight(match) ? match : nil)
     }
 
     /// Whether any of `range` is in syntax that is hidden, or in a block that an embed stands for.
     private func isOutOfSight(_ range: NSRange) -> Bool {
         document.blocks(overlapping: range).contains { block in
             embeds.attachment(forBlockAt: block.range.location) != nil
-                || block.hiddenRanges.contains { NSIntersectionRange($0, range).length > 0 }
+                || block.replacements.contains { NSIntersectionRange($0.range, range).length > 0 }
         }
     }
 
@@ -513,10 +505,12 @@ extension MarkdownPane: NSTextViewDelegate {
     }
 
     func textViewDidChangeSelection(_ notification: Notification) {
-        guard !hasUnfinishedEdit else { return }
-        // A caret moved while editing takes over from the match. Find selects one, if it does, before
-        // it scrolls there.
-        if mode == .live { reveal.match = nil }
-        updateReveal()
+        guard !hasUnfinishedEdit, let storage = textView.textStorage else { return }
+        // The finder, where it selects a match, does so before it shows it.
+        if reveal.isMatchLeft(by: textView.selectedRange(), in: storage.mutableString, parsedAs: document) {
+            revealMatch(nil)
+        } else {
+            updateReveal()
+        }
     }
 }

@@ -19,16 +19,18 @@ struct HeadingReader {
         return items
     }
 
-    /// The title's text without what a rendered view hides, on one line.
+    /// The title's text as a rendered view shows it, on one line.
     private func title(of block: Block, in range: NSRange) -> String {
         var position = range.location
         var title = ""
-        // Hidden ranges are sorted by where they start, and can overlap.
-        for hidden in block.hiddenRanges where hidden.upperBound > position && hidden.location < range.upperBound {
-            if hidden.location > position {
-                title += text.substring(with: NSRange(location: position, length: hidden.location - position))
+        // Replacements are sorted by where they start, and can overlap.
+        for (replaced, shown) in block.replacements
+        where replaced.upperBound > position && replaced.location < range.upperBound {
+            if replaced.location > position {
+                title += text.substring(with: NSRange(location: position, length: replaced.location - position))
             }
-            position = hidden.upperBound
+            title += shown
+            position = replaced.upperBound
         }
         if position < range.upperBound {
             title += text.substring(with: NSRange(location: position, length: range.upperBound - position))

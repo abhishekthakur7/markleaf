@@ -50,11 +50,52 @@ struct LinePlace {
         }
     }
 
+    /// How many characters wide the line is when set as code, where a tab goes to the next stop.
+    var codeColumns: Int { text.columns(of: range) }
+
+    /// Of a line of code where a quote or list item takes part of a tab, how many columns are left of it.
+    var columnsLeftOfSplitTab: Int? {
+        guard let block, case .codeBlock(let code) = block.kind else { return nil }
+        return code.splitTabColumns[range.location - block.range.location]
+    }
+
     /// Which way the text of the line's block runs, and so which side everything that nests it is on.
     /// A line outside of blocks goes the way of the block it shares a quote with.
     var isRightToLeft: Bool {
-        guard let block = block ?? quoteNeighbour?.block else { return false }
-        return block.isRightToLeft(in: text)
+        if isInBlock { return isRightToLeft(blockAt: index) }
+        return quoteNeighbour.map { isRightToLeft(blockAt: $0.index) } ?? false
+    }
+
+    /// A block with nothing of its own to tell which way it runs, such as an empty item, a picture or a
+    /// rule, goes the way of the nearest one in its list or quote that has, looking above it first.
+    private func isRightToLeft(blockAt index: Int) -> Bool {
+        let block = blocks[index]
+        if let own = block.ownDirection(in: text) { return own }
+        guard block.followsAround(in: text) else { return false }
+        return direction(around: index, step: -1) ?? direction(around: index, step: 1) ?? false
+    }
+
+    private func direction(around index: Int, step: Int) -> Bool? {
+        let block = blocks[index]
+        let level = block.list?.level
+        var last = block
+        for distance in 1...Block.directionReach {
+            let next = index + step * distance
+            guard blocks.indices.contains(next) else { break }
+            let other = blocks[next]
+            let (above, below) = step < 0 ? (other, last) : (last, other)
+            // Neither the list nor the quote may end on the way.
+            guard level == nil || other.isInList, other.quoteDepth >= block.quoteDepth,
+                  quotes(block.quoteDepth, goingOnFrom: above.range.upperBound, to: below.range.location) == block.quoteDepth
+            else { break }
+            last = other
+            // What is nested deeper than the block says nothing of the list it is in.
+            if other.quoteDepth == block.quoteDepth, level.map({ (other.list?.level ?? 0) <= $0 }) ?? true,
+               let direction = other.ownDirection(in: text) {
+                return direction
+            }
+        }
+        return nil
     }
 
     /// The bars beside the line of the quotes it is in.
@@ -72,7 +113,7 @@ struct LinePlace {
 
     private func barPlaces(outsideBlocks depth: Int, in theme: Theme, outset: CGFloat) -> [CGFloat] {
         var places = quoteNeighbour.map {
-            Array(Nesting(of: $0.block, in: theme, outset: outset).quoteBars.prefix(min($0.shared, depth)))
+            Array(Nesting(of: blocks[$0.index], in: theme, outset: outset).quoteBars.prefix(min($0.shared, depth)))
         } ?? []
         // Quotes that no block is in are nested one just inside the other.
         while places.count < depth {
@@ -103,9 +144,9 @@ struct LinePlace {
     }
 
     /// For a line outside of blocks: the block, above or below it, that shares the most of its quotes.
-    private var quoteNeighbour: (block: Block, shared: Int)? {
+    private var quoteNeighbour: (index: Int, shared: Int)? {
         guard quoteMarkers(onLineAt: range.location) > 0 else { return nil }
-        var above: (block: Block, shared: Int)?
+        var above: (index: Int, shared: Int)?
         if index > 0 {
             var shared = quoteMarkers(onLineAt: range.location)
             var start = range.location
@@ -115,14 +156,14 @@ struct LinePlace {
                     shared = min(shared, quoteMarkers(onLineAt: start))
                 }
             }
-            above = (blocks[index - 1], min(shared, blocks[index - 1].quoteDepth))
+            above = (index - 1, min(shared, blocks[index - 1].quoteDepth))
         }
-        var below: (block: Block, shared: Int)?
+        var below: (index: Int, shared: Int)?
         if index < blocks.count {
             let shared = quotes(
                 quoteMarkers(onLineAt: range.location), goingOnFrom: range.upperBound, to: blocks[index].range.location
             )
-            below = (blocks[index], min(shared, blocks[index].quotesBegunAbove))
+            below = (index, min(shared, blocks[index].quotesBegunAbove))
         }
         let found = (below?.shared ?? 0) > (above?.shared ?? 0) ? below : above
         return (found?.shared ?? 0) > 0 ? found : nil
@@ -232,6 +273,17 @@ extension ParsedDocument {
         for block in blocks.prefix(4) where block.isEmphasised && block.range.upperBound >= start {
             end = max(end, block.range.upperBound + 1)
         }
+        // What takes its direction from a block that changed is drawn again with it.
+        let reach = Block.directionReach
+        let above = blocks[..<firstBlockIndex(endingAfter: range.location)].suffix(reach).reversed()
+        let held = next < blocks.count && blocks[next].range.location < range.upperBound ? 1 : 0
+        let below = blocks[(next + held)...].prefix(reach)
+        for side in [Array(above), Array(below)] {
+            for block in side.prefix(while: { $0.quoteDepth > 0 || $0.isInList }) where block.followsAround(in: text) {
+                start = min(start, block.range.location)
+                end = max(end, block.range.upperBound)
+            }
+        }
         return NSRange(location: start, length: end - start)
     }
 }
@@ -239,11 +291,24 @@ extension ParsedDocument {
 extension Block {
     fileprivate var isOutermost: Bool { quoteDepth == 0 && !isInList }
 
+    /// How many blocks away one without a direction of its own looks for it. A bound, as every line of
+    /// a long list of numbers would otherwise look through all of it.
+    fileprivate static let directionReach = 32
+
+    /// Whether the block goes the way of those around it in its list or quote.
+    fileprivate func followsAround(in text: NSString) -> Bool {
+        guard quoteDepth > 0 || isInList else { return false }
+        switch kind {
+        case .codeBlock, .table, .html: return false
+        case .paragraph, .heading, .thematicBreak, .media: return ownDirection(in: text) == nil
+        }
+    }
+
     /// As natural writing direction has it, by the first strong character, but of what a rendered view
     /// shows, and for the block as a whole. Code always runs from the left.
-    fileprivate func isRightToLeft(in text: NSString) -> Bool {
+    fileprivate func ownDirection(in text: NSString) -> Bool? {
         switch kind {
-        case .codeBlock, .table, .media, .html: return false
+        case .codeBlock, .table, .media, .html: return nil
         case .paragraph, .heading, .thematicBreak: break
         }
         let markers = list?.markers.map(\.range) ?? []
@@ -261,7 +326,7 @@ extension Block {
             }
             index = max(index, next.upperBound)
         }
-        return false
+        return nil
     }
 }
 

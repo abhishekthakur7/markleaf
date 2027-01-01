@@ -101,10 +101,14 @@ struct BlockBuilder {
         var list = containers.listPlacement
         var hidden = leaf.hidden
         var indentation: [Range<Int>] = []
+        var splitTabs: [(line: Int, columns: Int)] = []
         if quoteDepth > 0 || list != nil {
             for line in lineRange {
                 let content = containers.content(ofLine: line)
                 hidden += content.quoteMarkers
+                if content.columnsLeftOfTab > 0 {
+                    splitTabs.append((line, content.columnsLeftOfTab))
+                }
                 guard list != nil else { continue }
                 content.indentation.forEach { indentation.appendJoining($0) }
                 if !leaf.kind.keepsIndentation {
@@ -119,8 +123,15 @@ struct BlockBuilder {
         hidden.removeAll { $0.isEmpty }
         hidden.sort { $0.lowerBound < $1.lowerBound }
         let range = lines.utf16Range(ofLines: lineRange)
+        var kind = leaf.kind
+        if case .codeBlock(var code) = kind {
+            for (line, columns) in splitTabs {
+                code.splitTabColumns[lines.utf16Range(ofLines: line...line).location - range.location] = columns
+            }
+            kind = .codeBlock(code)
+        }
         var block = Block(
-            kind: leaf.kind,
+            kind: kind,
             range: range,
             quoteDepth: quoteDepth,
             hiddenRanges: hidden.map { lines.utf16Range(utf8: $0, likelyIn: lineRange) },

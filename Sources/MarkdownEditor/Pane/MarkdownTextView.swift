@@ -7,8 +7,8 @@ final class MarkdownTextView: NSTextView {
     /// Runs what ends a live resize, during which the view may get another height.
     var endLiveResize: ((_ end: () -> Void) -> Void)?
 
-    /// Called before AppKit scrolls a range into view, as the find bar does with each match it shows.
-    var willScrollRangeToVisible: ((NSRange) -> Void)?
+    /// Called before the finder scrolls to a match, whether in its bar or stepping without it.
+    var willShowMatch: ((NSRange) -> Void)?
     /// Called after AppKit scrolled a range into view, or found that it was there already.
     var didScrollRangeToVisible: ((NSRange) -> Void)?
 
@@ -16,14 +16,25 @@ final class MarkdownTextView: NSTextView {
     /// Gets each click first, in the coordinates of the view, and returns whether it was for something
     /// other than the text.
     var takesClick: ((CGPoint) -> Bool)?
+    /// Set while a command of the Find menu runs, which is how the finder steps with its bar closed.
+    private var isFinding = false
 
     override func mouseDown(with event: NSEvent) {
         guard takesClick?(convert(event.locationInWindow, from: nil)) != true else { return }
         super.mouseDown(with: event)
     }
 
+    override func performTextFinderAction(_ sender: Any?) {
+        isFinding = true
+        defer { isFinding = false }
+        super.performTextFinderAction(sender)
+    }
+
     override func scrollRangeToVisible(_ range: NSRange) {
-        willScrollRangeToVisible?(range)
+        // Typing scrolls to the caret, which is empty and never a match.
+        if range.length > 0, isFinding || enclosingScrollView?.isFindBarVisible == true {
+            willShowMatch?(range)
+        }
         super.scrollRangeToVisible(range)
         didScrollRangeToVisible?(range)
     }

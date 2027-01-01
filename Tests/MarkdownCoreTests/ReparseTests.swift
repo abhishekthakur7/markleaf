@@ -160,6 +160,25 @@ func aSmallEditToALongTextParsesOnlyAroundIt(opening: String) {
     #expect(touched == [result.document.blocks[result.document.blocks.count - 251]])
 }
 
+// MARK: - Provisional documents
+
+@Test(arguments: [
+    ("typing below a block", "one\n\ntwo\n", "one\nx\ntwo\n", ["one\n", "two\n"]),
+    ("typing at the end of a last line", "one\n\ntwo", "one\n\ntwox", ["one\n"]),
+    ("completing a line end", "one\r", "one\r\n", []),
+    ("joining the next line on", "# one\ntwo\n", "# onetwo\n", []),
+    ("typing at the start of a block", "one\n\ntwo\n", "one\n\nxtwo\n", ["one\n"]),
+    ("adding a line above a block", "one\n\ntwo\n", "one\n\n\ntwo\n", ["one\n", "two\n"]),
+    ("removing the line above a block", "one\n\n# two\n", "# two\n", ["# two\n"]),
+])
+func aProvisionalDocumentLeavesOutTheBlocksWhoseLinesChanged(_: String, old: String, new: String, kept: [String]) {
+    let result = MarkdownParser.reparse(
+        MarkdownParser.parse(old), after: change(from: old, to: new), in: new as NSString, parsingAtMost: 0
+    )
+    #expect(result.document.isProvisional)
+    #expect(result.document.blocks.map { (new as NSString).substring(with: $0.range) } == kept)
+}
+
 // MARK: - Random edits
 
 private struct SeededGenerator: RandomNumberGenerator {

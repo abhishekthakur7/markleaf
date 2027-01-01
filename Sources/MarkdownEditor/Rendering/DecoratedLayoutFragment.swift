@@ -54,6 +54,18 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
 
     var markerFrames: [CGRect] { decoration.markers.map(frame(of:)) }
 
+    var ruleFrame: CGRect? {
+        guard decoration.isRule else { return nil }
+        let area = page.inset(top: decoration.spaceAbove)
+        switch theme.rule {
+        case .line:
+            let width = area.width - 2 * decoration.outset - decoration.indent
+            return CGRect(x: x(decoration.indent, width: width), y: area.midY, width: width, height: 1)
+        case .ornament:
+            return CGRect(x: area.midX - 75, y: area.midY - 3.5, width: 150, height: 7)
+        }
+    }
+
     var checkboxes: [(checkbox: Checkbox, frame: CGRect)] {
         decoration.markers.compactMap { marker in
             marker.checkbox.map { ($0, frame(of: marker)) }
@@ -71,8 +83,8 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
         for bar in barFrames {
             context.fill(context.alignedToPixels(bar.offsetBy(dx: point.x, dy: point.y)))
         }
-        if decoration.isRule {
-            drawRule(in: area, context)
+        if let ruleFrame {
+            drawRule(in: ruleFrame.offsetBy(dx: point.x, dy: point.y), context)
         }
         if decoration.hasInlineCode {
             drawInlineCode(at: point, context)
@@ -209,21 +221,16 @@ final class DecoratedLayoutFragment: NSTextLayoutFragment {
         context.strokePath()
     }
 
-    private func drawRule(in area: CGRect, _ context: CGContext) {
+    private func drawRule(in frame: CGRect, _ context: CGContext) {
         switch theme.rule {
         case .line(let color):
             context.setFillColor(color.cgColor)
-            let start = decoration.outset + decoration.indent
-            let line = CGRect(
-                x: area.minX + start, y: area.midY, width: area.width - start - decoration.outset, height: 1
-            )
-            context.fill(context.alignedToPixels(line))
+            context.fill(context.alignedToPixels(frame))
         case .ornament(let color):
-            let width: CGFloat = 150
             let gap: CGFloat = 9
-            let half: CGFloat = 3.5
-            let line = context.alignedToPixels(CGRect(x: area.midX - width / 2, y: area.midY - 0.5, width: width, height: 1))
-            let side = (width - 2 * gap) / 2
+            let half = frame.height / 2
+            let line = context.alignedToPixels(CGRect(x: frame.minX, y: frame.midY - 0.5, width: frame.width, height: 1))
+            let side = (frame.width - 2 * gap) / 2
             context.setFillColor(color.withAlphaComponent(0.55).cgColor)
             context.fill(CGRect(x: line.minX, y: line.minY, width: side, height: 1))
             context.fill(CGRect(x: line.maxX - side, y: line.minY, width: side, height: 1))
