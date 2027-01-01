@@ -1,13 +1,15 @@
 #!/bin/zsh
 set -euo pipefail
 cd "${0:A:h:h}"
+source Scripts/toolchain.zsh
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 # An incremental build repeats no warning of a module it leaves alone, but it always retries a module that failed.
 swift build --build-tests -Xswiftc -warnings-as-errors 2>&1 | tee "$log"
 # SwiftPM's and the linker's own warnings stay warnings, and only a clean build is sure to show them.
-if grep -q "warning:" "$log"; then
+# Except that SwiftPM gives the linker two folders the Command Line Tools do not have.
+if grep "warning:" "$log" | grep -qv "ld: warning: search path '$developer/.*' not found"; then
     print -u2 "\nThe build has warnings."
     exit 1
 fi

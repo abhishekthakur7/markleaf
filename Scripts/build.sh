@@ -3,6 +3,7 @@
 # Standard output carries only the path of the built app, so that a caller can capture it.
 set -euo pipefail
 cd "${0:A:h:h}"
+source Scripts/toolchain.zsh
 
 configuration="${1:-release}"
 if [[ "$configuration" != (debug|release) ]]; then

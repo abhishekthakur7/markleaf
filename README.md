@@ -35,6 +35,12 @@ Scripts/check.sh             # build and test, failing on any warning
 open "$(Scripts/build.sh)"   # build the app and open it
 ```
 
+The scripts need only the Command Line Tools. Plain `swift build` without Xcode needs the macOS 26 SDK on tools newer than 26:
+
+```sh
+export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk
+```
+
 Other scripts:
 
 | Script | What it does |
