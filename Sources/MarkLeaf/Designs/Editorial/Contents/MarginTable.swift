@@ -16,6 +16,7 @@ final class MarginTable: SectionTableView {
     /// Whether the last press was the second click of two that both came here.
     private(set) var isSecondClick = false
     private var lastPress: TimeInterval?
+    private var isPressed = false
     /// Whether the keyboard, not the pointer, chose the selected row.
     private(set) var isKeyboardDriven = false {
         didSet {
@@ -38,6 +39,16 @@ final class MarginTable: SectionTableView {
         super.keyDown(with: event)
     }
 
+    /// AppKit counts a row under a fade as in view. Its own moves with the keyboard come here too, and
+    /// so does a press, which is not to move a whole row from under the pointer.
+    override func scrollRowToVisible(_ row: Int) {
+        if !isPressed, let list = enclosingScrollView as? FadingScrollView {
+            list.reveal(rect(ofRow: row))
+        } else {
+            super.scrollRowToVisible(row)
+        }
+    }
+
     override func scrollWheel(with event: NSEvent) {
         used()
         super.scrollWheel(with: event)
@@ -57,7 +68,9 @@ final class MarginTable: SectionTableView {
         if takesPress(row(at: convert(event.locationInWindow, from: nil))) {
             window?.makeFirstResponder(self)
         } else {
+            isPressed = true
             super.mouseDown(with: event)
+            isPressed = false
         }
     }
 

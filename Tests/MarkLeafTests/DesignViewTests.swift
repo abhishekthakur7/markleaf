@@ -110,6 +110,38 @@ struct DesignViewTests {
         #expect(controller.view.convert(controller.view.bounds, to: nil) == NSRect(x: 0, y: 150, width: 600, height: 250))
     }
 
+    @Test(.timeLimit(.minutes(5)))
+    func aCaretInSightStaysInSightAsTheTypeSheetComesUp() async throws {
+        let desk = try Desk()
+        let controller = desk.session.documentController
+        let size = NSRect(x: 0, y: 0, width: 600, height: 400)
+        func page(isCovered: Bool) -> some View {
+            CoveredPage(controller: controller, isCovered: isCovered).frame(width: size.width, height: size.height)
+        }
+        let host = NSHostingView(rootView: page(isCovered: false))
+        host.frame = size
+        let window = NSWindow(contentRect: size, styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = host
+        await desk.session.open(try desk.file("long.md", String(repeating: "A line of text.\n\n", count: 200)))
+        await desk.session.setEditing(true)
+        host.layoutSubtreeIfNeeded()
+        let textView = controller.primary.textView
+        window.makeFirstResponder(textView)
+        let low = NSPoint(x: textView.bounds.midX, y: textView.visibleRect.maxY - 30)
+        textView.setSelectedRange(NSRange(location: textView.characterIndexForInsertion(at: low), length: 0))
+        func caretShows() -> Bool {
+            let line = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
+            let place = textView.convert(window.convertFromScreen(line), from: nil)
+            return textView.visibleRect.contains(NSPoint(x: place.minX, y: place.midY))
+        }
+        try #require(caretShows())
+
+        host.rootView = page(isCovered: true)
+        try await wait { controller.view.frame.height == 200 }
+
+        #expect(caretShows())
+    }
+
     @Test func theTypeControlsOfOneDesignAreNotAskedForInTheNext() {
         _ = NSApplication.shared
         let model = AppModel(settings: AppSettings(store: nil))
@@ -157,5 +189,19 @@ struct DesignViewTests {
             // The header stays above it.
             #expect(body.convert(body.bounds, to: host).minY > sheet.minY)
         }
+    }
+}
+
+/// A page that is covered from below by one height and at once by a lower one, as the type sheet says how
+/// tall it is more than once while it comes up.
+private struct CoveredPage: View {
+    let controller: DocumentViewController
+    let isCovered: Bool
+    @State private var cover = 0.0
+
+    var body: some View {
+        DocumentHost(controller: controller, coveredBottom: cover)
+            .onChange(of: isCovered) { cover = 250 }
+            .onChange(of: cover) { cover = min(cover, 200) }
     }
 }

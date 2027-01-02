@@ -101,6 +101,22 @@ struct FolderTreeTests {
         #expect(tree.problem != nil)
     }
 
+    @Test func whatIsUnfoldedSurvivesARefreshThatCannotListTheFolder() throws {
+        let folder = try Folder("tree/a/b.md")
+        let root = folder.url.appending(component: "tree")
+        let tree = FolderTree(root: root)
+        try toggle("a", in: tree)
+
+        #expect(chmod(root.path, 0) == 0)
+        defer { _ = chmod(root.path, 0o755) }
+        tree.refresh()
+        #expect(tree.rows.isEmpty)
+
+        _ = chmod(root.path, 0o755)
+        tree.refresh()
+        #expect(listed(tree) == ["-a/", "  b.md"])
+    }
+
     @Test func refreshFollowsTheDiskAndKeepsWhatIsUnfolded() throws {
         let folder = try Folder("a/old.md", "gone/x.md")
         let tree = FolderTree(root: folder.url)

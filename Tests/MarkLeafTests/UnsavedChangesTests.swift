@@ -76,9 +76,10 @@ struct UnsavedChangesTests {
         desk.answers.unsaved = choice
         #expect(desk.session.mayCloseWindow() == (choice != .cancel))
         #expect(desk.answers.asked == [.unsaved("a.md")])
-        // The app can stay running, and show the window again.
-        let shown = choice != .discard ? "EDIT alpha" : isGone ? "" : "alpha"
-        try await wait { desk.shown == shown }
+        // The app can stay running, and show the window again. The text changes before the read that
+        // takes the edits out is over.
+        await desk.session.arrival?.value
+        #expect(desk.shown == (choice != .discard ? "EDIT alpha" : isGone ? "" : "alpha"))
         #expect(desk.session.fileURL == (isGone ? nil : a))
         #expect(desk.session.hasUnsavedChanges == (choice == .cancel))
         #expect((desk.session.errorMessage != nil) == isGone)

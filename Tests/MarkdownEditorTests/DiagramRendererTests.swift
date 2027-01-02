@@ -18,6 +18,8 @@ struct DiagramRendererTests {
         ("sequenceDiagram\n  A->>B: hello\n", true),
         ("gantt\n  dateFormat YYYY-MM-DD\n  Task :a, 2026-01-01, 3d\n", true),
         ("pie\n  \"a\" : 3\n  \"b\" : 5\n", true),
+        // Nothing to read in it, and drawn all the same.
+        ("stateDiagram-v2\n  [*] --> [*]\n", true),
         // A diagram with a mistake gives no picture, and not a picture of the mistake.
         ("flowchart TD\n  A -->\n", false),
     ])
@@ -36,8 +38,8 @@ struct DiagramRendererTests {
         }
     }
 
-    /// One has no size to make a PDF of, the other has one but nothing in it.
-    @Test(.timeLimit(.minutes(5)), arguments: ["info", "graph TD\n"])
+    /// One has no size to make a PDF of, one has a size but nothing in it, and the rest draw a frame.
+    @Test(.timeLimit(.minutes(5)), arguments: ["info", "graph TD\n", "pie\n", "gantt\n  dateFormat YYYY-MM-DD\n"])
     func aDiagramWithNothingToShowIsUndrawable(source: String) async throws {
         let page = MermaidPage()
         try await page.load()

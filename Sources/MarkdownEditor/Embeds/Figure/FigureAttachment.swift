@@ -39,9 +39,11 @@ class FigureAttachment: EmbedAttachment {
     static func estimatedHeight(
         alternativeText: String, pictureHeight: CGFloat, caption: TextHeightEstimate, theme: Theme, pageWidth: CGFloat
     ) -> CGFloat {
-        let length = captionText(for: alternativeText).utf16.count
-        guard length > 0 else { return pictureHeight }
-        return pictureHeight + theme.figure.gap + caption.height(of: length, in: captionWidth(within: pageWidth, theme))
+        let text = captionText(for: alternativeText) as NSString
+        guard text.length > 0 else { return pictureHeight }
+        let wide = text.wideCharacters(in: NSRange(location: 0, length: text.length))
+        let height = caption.height(of: text.length, wide: wide, in: captionWidth(within: pageWidth, theme))
+        return pictureHeight + theme.figure.gap + height
     }
 
     /// Empty when there is to be no caption.

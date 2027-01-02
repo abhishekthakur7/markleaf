@@ -37,6 +37,16 @@ final class FadingScrollView: NSScrollView {
         updateFade()
     }
 
+    /// Scrolls as little as it takes for `row` to be clear of both fades. A list with no room for that
+    /// has it below the upper one.
+    func reveal(_ row: NSRect) {
+        var visible = contentView.bounds
+        visible.origin.y = min(max(visible.minY, row.maxY + Self.bottomFade - visible.height), row.minY - Self.topFade)
+        // Which stops at the ends of the list, where nothing fades.
+        contentView.scroll(to: contentView.constrainBoundsRect(visible).origin)
+        reflectScrolledClipView(contentView)
+    }
+
     override func reflectScrolledClipView(_ clipView: NSClipView) {
         super.reflectScrolledClipView(clipView)
         updateFade()

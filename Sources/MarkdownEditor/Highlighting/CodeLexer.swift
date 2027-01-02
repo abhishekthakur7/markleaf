@@ -414,7 +414,8 @@ struct CodeLexer {
         switch language.colon {
         case .nothing: break
         case .key:
-            if isColon(at: end, in: line), end + 1 == line.endIndex || line[end + 1].isBlank { return .type }
+            let colon = endOfBlanks(in: line, from: end)
+            if isColon(at: colon, in: line), colon + 1 == line.endIndex || line[colon + 1].isBlank { return .type }
         case .label(let exceptions):
             isLabel = isColon(at: end, in: line) && !exceptions.contains(word)
         }

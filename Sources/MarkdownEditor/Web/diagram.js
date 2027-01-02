@@ -10,6 +10,14 @@ HTMLImageElement.prototype.decode = function () {
   });
 };
 
+// What comes up to the end of the line that names the type of diagram: past any front matter,
+// directives and comments.
+const header = /^(?:\s*(?:---\r?\n[\s\S]*?\r?\n\s*---|%%\{[\s\S]*?\}%%|%%[^\n]*))*\s*[^\n]*/;
+
+const hasWords = (svg) => [...svg.querySelectorAll("text, foreignObject")].some((node) => node.textContent.trim());
+const shapeCount = (svg) =>
+  svg.querySelectorAll("circle, ellipse, image, line, path, polygon, polyline, rect, use").length;
+
 // Gives null for a source that cannot be drawn. That the page itself does not work is thrown.
 async function renderMermaid(source, configuration) {
   const { default: mermaid } = await import("./mermaid/mermaid.esm.min.mjs");
@@ -19,14 +27,18 @@ async function renderMermaid(source, configuration) {
     ...configuration,
   });
   const out = document.getElementById("out");
-  try {
-    const { svg } = await mermaid.render("diagram" + sequence++, source);
-    out.innerHTML = svg;
-  } catch {
-    return null;
-  } finally {
-    document.querySelectorAll("body > :not(#out)").forEach((node) => node.remove());
-  }
+  const draw = async (source) => {
+    try {
+      return (await mermaid.render("diagram" + sequence++, source)).svg;
+    } catch {
+      return null;
+    } finally {
+      document.querySelectorAll("body > :not(#out)").forEach((node) => node.remove());
+    }
+  };
+  const svg = await draw(source);
+  if (svg === null) return null;
+  out.innerHTML = svg;
   const element = out.querySelector("svg");
   const box = element.viewBox.baseVal;
   const width = Math.ceil(box.width);
@@ -35,6 +47,13 @@ async function renderMermaid(source, configuration) {
   // for a PDF of no size.
   const content = element.getBBox();
   if (!(width && height && content.width && content.height)) return null;
+  // Some types draw a frame even so, as a pie and a Gantt chart do. Without words, a diagram that
+  // has no more shapes than that has nothing in it.
+  if (!hasWords(element)) {
+    const frame = document.createElement("template");
+    frame.innerHTML = (await draw(source.match(header)[0])) ?? "";
+    if (shapeCount(frame.content) === shapeCount(element)) return null;
+  }
   element.setAttribute("width", width);
   element.setAttribute("height", height);
   element.style.maxWidth = "none";

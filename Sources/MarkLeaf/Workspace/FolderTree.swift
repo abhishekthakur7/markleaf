@@ -80,11 +80,14 @@ final class FolderTree {
     func refresh() {
         var read: [URL: FolderListing] = [:]
         func reread(_ folder: URL) {
-            let previous = listings[folder]
-            let listing = FolderListing(reading: folder, after: previous)
+            let listing = FolderListing(reading: folder, after: listings[folder])
             read[folder] = listing
-            // What is gone is not to come back unfolded.
-            expanded.subtract(Set(previous?.entries.map(\.url) ?? []).subtracting(listing.entries.map(\.url)))
+            // What is gone is not to come back unfolded. A folder that cannot be listed does not say
+            // what is gone.
+            if listing.problem == nil {
+                let present = Set(listing.entries.map(\.url))
+                expanded = expanded.filter { $0.deletingLastPathComponent().path != folder.path || present.contains($0) }
+            }
             for entry in listing.entries where expanded.contains(entry.url) {
                 reread(entry.url)
             }

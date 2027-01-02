@@ -105,6 +105,19 @@ enum Trouble {
         }
     }
 
+    /// Beside a Latin one of the same length, as the estimate is only a guess at either.
+    @Test func aCaptionOfWideCharactersIsEstimatedAsWiderThanALatinOne() {
+        let theme = Theme(DocumentStyle(design: .native))
+        let estimate = TextHeightEstimate(theme.figure.captionText)
+        func height(_ character: String) -> CGFloat {
+            FigureAttachment.estimatedHeight(
+                alternativeText: String(repeating: character, count: 200), pictureHeight: 300, caption: estimate,
+                theme: theme, pageWidth: 1000
+            )
+        }
+        #expect(height("国") > height("a"))
+    }
+
     @Test(arguments: [
         (heightBefore: Int?.none, isLoadedFromAnotherFolder: false, isThroughALink: false),
         (heightBefore: 100, isLoadedFromAnotherFolder: false, isThroughALink: false),
@@ -461,6 +474,57 @@ enum Trouble {
             return picture?.frame.size == CGSize(width: 300, height: 250)
                 && (picture?.layer?.contents as? IOSurface)?.height == 250
         })
+    }
+
+    /// What can become of a file whose picture is being shown.
+    enum Loss { case deleted, overwrittenWithRubbish, overwrittenWithSound }
+
+    @Test(arguments: [
+        ("picture.png", Loss.deleted),
+        ("picture.png", .overwrittenWithRubbish),
+        ("clip.mp4", .deleted),
+        ("clip.mp4", .overwrittenWithSound),
+    ])
+    func aPictureWhoseFileIsLostIsNotShownOnReturn(file: String, loss: Loss) async throws {
+        let images = try TestImages()
+        let url = images.directory.appendingPathComponent(file)
+        let isVideo = file.hasSuffix("mp4")
+        let first = isVideo
+            ? try await images.writeVideo("first.mp4", width: 320, height: 180)
+            : try images.write("first.png", width: 320, height: 180)
+        let second = isVideo
+            ? try await images.writeVideo("second.mp4", width: 640, height: 360)
+            : try images.write("second.png", width: 640, height: 360)
+        try FileManager.default.copyItem(at: first, to: url)
+        let document = await openDocument("![](\(file))\n", baseURL: images.directory)
+        let textView = document.controller.primary.textView
+        var shown: IOSurface? { firstView(ImageView.self, in: textView)?.layer?.contents as? IOSurface }
+        func wait(until condition: () -> Bool) async -> Bool {
+            await waitUntil {
+                document.renderNow()
+                return condition()
+            }
+        }
+        #expect(await wait { shown != nil })
+
+        try FileManager.default.removeItem(at: url)
+        switch loss {
+        case .deleted: break
+        case .overwrittenWithRubbish: try Data(repeating: 7, count: 100).write(to: url)
+        case .overwrittenWithSound: try images.writeSound(file)
+        }
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: document.window)
+
+        // Sound alone can be played, so it has its view still, with no frame in it.
+        if loss == .overwrittenWithSound {
+            #expect(await wait { shown == nil })
+            #expect(firstView(VideoView.self, in: textView) != nil)
+        } else {
+            #expect(await wait { firstView(MissingPictureView.self, in: textView) != nil })
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.copyItem(at: second, to: url)
+            #expect(await wait { shown?.width == 640 })
+        }
     }
 
     /// It is there in part first, as while it is being copied.

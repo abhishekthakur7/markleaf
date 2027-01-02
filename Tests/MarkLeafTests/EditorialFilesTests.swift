@@ -196,6 +196,20 @@ struct EditorialFilesTests {
             )
         }
 
+        /// Whether all of the row shows, and none of it in a fade.
+        func isClear(row: Int) -> Bool {
+            window.layoutIfNeeded()
+            let view = list.scrollView
+            let shown = view.convert(list.tableView.rect(ofRow: row), from: list.tableView)
+            var (top, bottom) = (0.0, view.bounds.height)
+            if let fade = view.layer?.mask as? CAGradientLayer, let colors = fade.colors as? [CGColor],
+               let stops = fade.locations?.map({ $0.doubleValue * view.bounds.height }) {
+                if colors[0].alpha == 0 { top = stops[1] }
+                if colors[3].alpha == 0 { bottom = stops[2] }
+            }
+            return shown.minY > top - 0.5 && shown.maxY < bottom + 0.5
+        }
+
         func click(row: Int, count: Int = 1) throws {
             window.layoutIfNeeded()
             try window.click(row: row, of: list.tableView, count: count)
@@ -271,6 +285,18 @@ struct EditorialFilesTests {
         listed.show(["a.md", "b.md", "link.md", "z.md"], front: "link.md", linked: ["a.md"])
         try listed.press(.downArrow)
         listed.expect(["preview z.md"])
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func aRowTheListBringsIntoViewIsClearOfTheFades() async throws {
+        let listed = Listed()
+        listed.show((10..<50).map { "\($0).md" }, front: "30.md")
+        try await wait { listed.isClear(row: 20) }
+        // On up, past where the view began.
+        for row in stride(from: 19, through: 10, by: -1) {
+            try listed.press(.upArrow)
+            #expect(listed.isClear(row: row))
+        }
     }
 
     @Test(.timeLimit(.minutes(5)))

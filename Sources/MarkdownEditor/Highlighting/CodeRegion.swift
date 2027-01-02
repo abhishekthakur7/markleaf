@@ -58,6 +58,8 @@ final class CodeRegion: Sendable {
         case startsValue
         /// Is all of the name of a tag, not the start of a longer one.
         case wholeName
+        /// Has an operator of the shell that takes a pattern after the name of its parameter.
+        case patternExpansion
     }
 
     /// Whether the closing mark ends the region wherever it is, along with all that was opened within.
@@ -156,6 +158,9 @@ final class CodeRegion: Sendable {
             return isValueStart(index, in: line)
         case .wholeName:
             return endsTagName(next, in: line)
+        case .patternExpansion:
+            let afterName = line[next...].drop { $0.isWordPart || "!@*$[]".utf16.contains($0) }
+            return afterName.first.map { "#%/^,".utf16.contains($0) } ?? false
         case .dollarTagOrName:
             return learnedClose(openingAt: index, in: line) != nil && !isName(at: index, in: line)
         case .single:
@@ -220,7 +225,7 @@ final class CodeRegion: Sendable {
             guard tag.first?.isDigit != true, line[tag.endIndex...].first == open.units[0] else { return nil }
             return (CodePattern(units: open.units + tag + open.units), tag.endIndex + 1)
         case .none, .apartFromWords, .afterBlank, .single, .character, .regularExpression, .name, .bracketedName, .doubled,
-             .shellComment, .caseStatement, .startsLine, .startsValue, .wholeName:
+             .shellComment, .caseStatement, .startsLine, .startsValue, .wholeName, .patternExpansion:
             return nil
         }
     }

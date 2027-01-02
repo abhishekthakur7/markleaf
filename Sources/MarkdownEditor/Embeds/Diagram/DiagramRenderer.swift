@@ -233,7 +233,7 @@ final class DiagramRenderer {
         // "mermaid-11" stands for the bundled Mermaid, and the number after it for what diagram.js
         // makes of its output. Change them with those, or what was drawn before goes on being served
         // from disk.
-        let digest = SHA256.hash(data: Data("mermaid-11/2|\(configuration.json)|\(source)".utf8))
+        let digest = SHA256.hash(data: Data("mermaid-11/3|\(configuration.json)|\(source)".utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 }

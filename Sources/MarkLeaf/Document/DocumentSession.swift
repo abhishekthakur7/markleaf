@@ -296,12 +296,18 @@ final class DocumentSession {
             requestedURL = requestedURL ?? url
             return
         }
+        // A file read again stays in the mode the reader has it in.
+        let staysInEditing = isEditing && fileURL.map { DocumentFile.isSameFile($0, url) } == true
         let isShown = await takeDocumentAway {
             await documentController.load(
                 text: next.text, kind: DocumentKind(fileAt: url), baseURL: url.deletingLastPathComponent()
             )
             source = next.source
             changes = .none
+            if staysInEditing, hasText {
+                isEditing = true
+                await documentController.setPresentation(.editing)
+            }
         }
         if !isShown, pendingOpen != nil {
             requestedURL = requestedURL ?? url

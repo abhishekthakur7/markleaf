@@ -15,6 +15,8 @@ final class MarkdownTextView: NSTextView {
     var appearanceDidChange: (() -> Void)?
     /// Scrolls a page towards the end of the text, or towards its start.
     var scrollByPage: ((_ forward: Bool) -> Void)?
+    /// Does the same and takes the caret along, or with `extending` the end of the selection that moves.
+    var moveByPage: ((_ forward: Bool, _ extending: Bool) -> Void)?
     /// Gets each click first, in the coordinates of the view, and returns whether it was for something
     /// other than the text.
     var takesClick: ((CGPoint) -> Bool)?
@@ -30,13 +32,22 @@ final class MarkdownTextView: NSTextView {
     override func scrollPageDown(_ sender: Any?) { scrollByPage?(true) }
     override func scrollPageUp(_ sender: Any?) { scrollByPage?(false) }
 
-    // Where there is no caret, these only scroll too.
+    // In TextKit 2, what AppKit does for these moves no caret, and extends a selection by only one line.
+    // Where there is no caret, the first two only scroll.
     override func pageDown(_ sender: Any?) {
-        if isEditable { super.pageDown(sender) } else { scrollByPage?(true) }
+        if isEditable { moveByPage?(true, false) } else { scrollByPage?(true) }
     }
 
     override func pageUp(_ sender: Any?) {
-        if isEditable { super.pageUp(sender) } else { scrollByPage?(false) }
+        if isEditable { moveByPage?(false, false) } else { scrollByPage?(false) }
+    }
+
+    override func pageDownAndModifySelection(_ sender: Any?) {
+        if isEditable { moveByPage?(true, true) } else { super.pageDownAndModifySelection(sender) }
+    }
+
+    override func pageUpAndModifySelection(_ sender: Any?) {
+        if isEditable { moveByPage?(false, true) } else { super.pageUpAndModifySelection(sender) }
     }
 
     override func performTextFinderAction(_ sender: Any?) {

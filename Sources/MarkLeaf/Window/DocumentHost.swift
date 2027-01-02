@@ -23,7 +23,16 @@ private final class HostController: NSViewController {
     /// The document ends above this. An inset of its scroll view would not do, as AppKit counts a
     /// caret under one as in view and leaves it there.
     var coveredBottom: CGFloat = 0 {
-        didSet { placeDocument() }
+        didSet {
+            guard coveredBottom != oldValue else { return }
+            // A caret in sight stays in sight. The page puts the top line of its last layout back at
+            // each new size, so a view that gets taller can lose the caret too.
+            let typedIn = textViewShowingCaret
+            placeDocument()
+            if let typedIn {
+                typedIn.scrollRangeToVisible(typedIn.selectedRange())
+            }
+        }
     }
     /// A view taken out of a window loses the keyboard, and does not get it back by being put in
     /// again. So it is noted before the move, and given back once the new place is in a window.
@@ -83,6 +92,16 @@ private final class HostController: NSViewController {
         document.view.frame = NSRect(
             x: 0, y: coveredBottom, width: view.bounds.width, height: max(view.bounds.height - coveredBottom, 0)
         )
+    }
+
+    private var textViewShowingCaret: NSTextView? {
+        guard let window = view.window, let textView = window.firstResponder as? NSTextView, textView.isEditable,
+              textView.isDescendant(of: document.view)
+        else { return nil }
+        let onScreen = textView.firstRect(forCharacterRange: textView.selectedRange(), actualRange: nil)
+        let line = textView.convert(window.convertFromScreen(onScreen), from: nil)
+        let visible = textView.visibleRect
+        return line.maxY > visible.minY && line.minY < visible.maxY ? textView : nil
     }
 
     override func viewDidLayout() {

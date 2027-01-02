@@ -34,6 +34,8 @@ final class TextViewport {
     private var keptPlace: ScrollAnchor?
     /// The resize anchor to go with `keptPlace`, unless the text changes.
     private var keptResizeAnchor: ScrollAnchor?
+    /// How far down the view the last page left the caret, and how far down it was aiming.
+    private var lastPaging: (selection: NSRange, drop: CGFloat, aim: CGFloat)?
 
     init(scrollView: PageScrollView, textView: MarkdownTextView) {
         self.scrollView = scrollView
@@ -49,6 +51,7 @@ final class TextViewport {
         scroller.onMove = { [weak self] in self?.scroll(toScrollerValue: $0) }
         scroller.onPage = { [weak self] in self?.scrollByPage(forward: $0) }
         textView.scrollByPage = { [weak self] in self?.scrollByPage(forward: $0) }
+        textView.moveByPage = { [weak self] in self?.moveByPage(forward: $0, extending: $1) }
     }
 
     /// The part of the text view that no toolbar, sidebar or find bar lies over. Text shows through
@@ -108,8 +111,10 @@ final class TextViewport {
     }
 
     /// Scrolls by what can be read at once, less an overlap. A line that the edge left behind cuts
-    /// through is whole on the new page.
-    func scrollByPage(forward: Bool) {
+    /// through is whole on the new page. Returns how much of the page the end of the document left no
+    /// room for.
+    @discardableResult
+    func scrollByPage(forward: Bool) -> CGFloat {
         layOut()
         let readable = viewHeight - fade
         let step = max(readable - Self.pageOverlap, readable / 2)
@@ -123,18 +128,106 @@ final class TextViewport {
             target = max(target, cut.maxY - viewHeight)
         }
         scroll(toY: target)
+        return target - clampedOffset(target)
+    }
+
+    /// Scrolls a page and moves the caret to the line that comes to where its line was. It gets there
+    /// line by line, as only AppKit's own moves keep the column and know which end of a selection stays.
+    private func moveByPage(forward: Bool, extending: Bool) {
+        layOut()
+        var selection = textView.selectedRange()
+        let movesStart = extending ? textView.selectionAffinity == .upstream : !forward
+        var end = movesStart ? selection.location : selection.upperBound
+        // One that no line move is needed for would otherwise stay.
+        if !extending, selection.length > 0 {
+            selection = NSRange(location: end, length: 0)
+            textView.setSelectedRange(selection)
+        }
+        if let line = lineFrame(at: end), line.maxY <= openRect.minY + fade || line.minY >= openRect.maxY {
+            textView.scrollRangeToVisible(NSRange(location: end, length: 0))
+            layOut()
+        }
+        guard let caret = lineFrame(at: end) else { return }
+        // Taken anew from the caret after each page, rounding to whole lines would make it creep.
+        let drop = caret.midY - openRect.minY
+        let isPagingOn = lastPaging.map { $0.selection == selection && abs($0.drop - drop) < Self.tolerance } ?? false
+        let aim = isPagingOn ? lastPaging?.aim ?? drop : drop
+        let rest = scrollByPage(forward: forward)
+        layOut()
+        var y = openRect.minY + aim + rest
+        if rest == 0 {
+            // A line cut by an edge would be scrolled into view, and the page so by more than it is.
+            y = min(max(y, openRect.minY + fade + caret.height), openRect.maxY - caret.height)
+        }
+        let target = y < textView.textContainerOrigin.y ? nil : line(nearest: y)
+        let goal = target.map { forward ? $0.range.location : $0.range.upperBound - 1 }
+            ?? (forward ? textView.textStorage?.length ?? 0 : 0)
+        let command = switch (forward, extending) {
+        case (true, false): #selector(NSResponder.moveDown(_:))
+        case (false, false): #selector(NSResponder.moveUp(_:))
+        case (true, true): #selector(NSResponder.moveDownAndModifySelection(_:))
+        case (false, true): #selector(NSResponder.moveUpAndModifySelection(_:))
+        }
+        keepPlace {
+            while forward ? end < goal : end > goal {
+                textView.doCommand(by: command)
+                let moved = textView.selectedRange()
+                guard moved != selection else { break }
+                let startMoved = forward ? moved.upperBound == selection.upperBound : moved.location != selection.location
+                end = startMoved ? moved.location : moved.upperBound
+                selection = moved
+            }
+        }
+        // Lines that show their syntax now may have pushed the caret out.
+        textView.scrollRangeToVisible(NSRange(location: end, length: 0))
+        lastPaging = lineFrame(at: end).map { (selection, $0.midY - openRect.minY, aim) }
     }
 
     /// The laid out line that has some of itself on either side of `y`, both in the coordinates of the
     /// text view.
     private func line(across y: CGFloat) -> CGRect? {
-        let origin = textView.textContainerOrigin.y
-        guard let fragment = textView.textLayoutManager?.textLayoutFragment(for: CGPoint(x: 0, y: y - origin))
+        line(nearest: y).map(\.frame).flatMap { $0.minY < y && $0.maxY > y ? $0 : nil }
+    }
+
+    /// The line at `y`, or the nearer one where `y` is between two: the characters it has, and where it
+    /// is in the coordinates of the text view. Looks from the start of the viewport on, and finds none
+    /// past the end of the text.
+    private func line(nearest y: CGFloat) -> (range: NSRange, frame: CGRect)? {
+        guard let layoutManager = textView.textLayoutManager,
+              let viewport = layoutManager.textViewportLayoutController.viewportRange
         else { return nil }
-        let top = fragment.layoutFragmentFrame.minY + origin
-        return fragment.textLineFragments.lazy
-            .map { $0.typographicBounds.offsetBy(dx: 0, dy: top) }
-            .first { $0.minY < y && $0.maxY > y }
+        let origin = textView.textContainerOrigin.y
+        var above: (range: NSRange, frame: CGRect)?
+        var found: (range: NSRange, frame: CGRect)?
+        layoutManager.enumerateTextLayoutFragments(from: viewport.location, options: [.ensuresLayout]) { fragment in
+            let top = fragment.layoutFragmentFrame.minY + origin
+            let start = offset(of: fragment.rangeInElement.location)
+            for line in fragment.textLineFragments {
+                let frame = line.typographicBounds.offsetBy(dx: 0, dy: top)
+                let range = NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+                guard frame.maxY > y else {
+                    above = (range, frame)
+                    continue
+                }
+                let isNearerAbove = above.map { y - $0.frame.maxY < frame.minY - y } ?? false
+                found = isNearerAbove ? above : (range, frame)
+                return false
+            }
+            return true
+        }
+        return found
+    }
+
+    /// Where the line with the character at `offset` is, in the coordinates of the text view.
+    private func lineFrame(at offset: Int) -> CGRect? {
+        guard let layoutManager = textView.textLayoutManager, let start = location(at: offset) else { return nil }
+        layoutManager.ensureLayout(for: NSTextRange(location: start))
+        var line: CGRect?
+        layoutManager.enumerateTextSegments(in: NSTextRange(location: start), type: .standard) { _, frame, _, _ in
+            line = frame.offsetBy(dx: 0, dy: textView.textContainerOrigin.y)
+            return false
+        }
+        return line
     }
 
     /// Puts the top of the view `y` points down the text view, or as near to that as it goes.
@@ -173,16 +266,11 @@ final class TextViewport {
 
     /// AppKit counts what is in the fade as in view, so it leaves a match or the caret there.
     private func bringOutOfFade(_ range: NSRange) {
-        guard fade > 0, let layoutManager = textView.textLayoutManager, let start = location(at: range.location)
-        else { return }
-        layoutManager.ensureLayout(for: NSTextRange(location: start))
-        var line: CGRect?
-        layoutManager.enumerateTextSegments(in: NSTextRange(location: start), type: .standard) { _, frame, _, _ in
-            line = frame.offsetBy(dx: 0, dy: textView.textContainerOrigin.y)
-            return false
-        }
+        guard fade > 0 else { return }
         // A range that starts further up is one that reaches into view from there.
-        guard let line, line.maxY > openRect.minY, line.minY < openRect.minY + fade - Self.tolerance else { return }
+        guard let line = lineFrame(at: range.location), line.maxY > openRect.minY,
+              line.minY < openRect.minY + fade - Self.tolerance
+        else { return }
         scroll(toY: line.minY - fade)
     }
 

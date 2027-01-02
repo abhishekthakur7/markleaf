@@ -4,7 +4,8 @@ import IOSurface
 /// The picture of a file, held for as long as someone asks for it and no longer.
 ///
 /// `load` gives the picture of the file as it is, by way of `ImageCache`. The file is looked at again
-/// when the window that shows the picture becomes key, as the reader may be back from replacing it.
+/// when the window that shows the picture becomes key, as the reader may be back from replacing it. A
+/// picture of the file is given up once the file has changed and there is none to be had of it.
 @MainActor
 final class HeldPicture: NSObject {
     /// Gives a picture that is sharp at `width` pixels.
@@ -15,7 +16,7 @@ final class HeldPicture: NSObject {
     private let load: Load
     private let onFailure: Report
     private let onNewVersion: Report
-    private var holders: [ObjectIdentifier: (width: CGFloat, onArrival: (IOSurface) -> Void)] = [:]
+    private var holders: [ObjectIdentifier: (width: CGFloat, onArrival: (IOSurface?) -> Void)] = [:]
     private var loading: (width: CGFloat, task: Task<Void, Never>)?
     /// Of the last load that came to nothing, which is not made again while it would be the same.
     private var failure: (version: ImageCache.FileVersion, width: CGFloat)?
@@ -53,10 +54,11 @@ final class HeldPicture: NSObject {
 
     /// Gives the picture that is at hand, and passes one to `onArrival` once it has been loaded, if that
     /// one is not sharp at the greatest `width`, in pixels, that a holder shows it at. A holder that
-    /// does not know yet how wide it is passes zero, which has nothing loaded.
+    /// does not know yet how wide it is passes zero, which has nothing loaded. `onArrival` is passed
+    /// `nil` when there turns out to be no picture.
     @discardableResult
     func hold(
-        for holder: AnyObject, width: CGFloat, onArrival: @escaping (IOSurface) -> Void = { _ in }
+        for holder: AnyObject, width: CGFloat, onArrival: @escaping (IOSurface?) -> Void = { _ in }
     ) -> IOSurface? {
         holders[ObjectIdentifier(holder)] = (width, onArrival)
         if let shown = (holder as? NSView)?.window, shown !== window {
@@ -141,8 +143,11 @@ final class HeldPicture: NSObject {
             loading = nil
             guard let loaded else {
                 failure = (requested, width)
-                // A picture that is there already stays when there is no sharper one to be had.
+                // One that is there already stays if it is of the file as it is, which then only has no
+                // sharper one to give.
+                note(requested)
                 if image == nil {
+                    holders.values.forEach { $0.onArrival(nil) }
                     onFailure(requested)
                 }
                 return

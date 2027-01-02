@@ -1,7 +1,7 @@
 extension CodeLanguage {
     private static let byName: [String: CodeLanguage] = {
         let languages = [
-            swift, python, javaScript, typeScript, json, shell, c, cPlusPlus, rust, go, html, css, yaml,
+            swift, python, javaScript, typeScript, json, shell, zsh, c, cPlusPlus, rust, go, html, css, yaml,
             sql, postgreSQL, sqlite, mySQL, xml,
         ]
         return Dictionary(uniqueKeysWithValues: languages.flatMap { language in language.names.map { ($0, language) } })
@@ -129,56 +129,77 @@ extension CodeLanguage {
     private static let substitutions: [CodeRegion] = [
         .backticks, .arithmetic("$("), .interpolation("$(", ")", nested: "("),
     ]
-    /// `${…}` in a string, which has the string's colour, and whose quotes do not end the string.
-    private static let expansionInString = CodeRegion(
-        "${", "}", nested: "${", .literal,
-        .text(escape: .backslash, inner: substitutions + [.string("\"", inner: substitutions, spansLines: true)]),
-        spansLines: true
-    )
+    /// `${…}` in a string, which has the string's colour, and whose quotes do not end the string. A `'` is
+    /// one of them only in a pattern, as after `#` or `/`.
+    private static let expansionsInString = [
+        patternExpansionInString,
+        // A pattern within another expansion has its quotes too.
+        expansionInString(quotes: [patternExpansionInString]),
+    ]
+    private static let patternExpansionInString = expansionInString(when: .patternExpansion, quotes: [
+        .string("$'", "'", spansLines: true), .string("'", escape: nil, spansLines: true),
+    ])
 
-    private static let shell = CodeLanguage(
-        ["bash", "sh", "shell", "zsh", "ksh"],
-        keywords: """
-            break case continue declare do done elif else esac eval exec exit export fi for function if in local readonly
-            return select set shift source then trap unset until while
-            """,
-        functions: """
-            alias awk brew cat cd chmod chown cp curl cut docker echo find git grep head kill ln ls make mkdir mv node npm
-            npx pip printf pwd python python3 read rm sed sort ssh sudo tail tar tee test touch tr uniq wait wc wget which
-            xargs
-            """,
-        sigils: ["$": .type],
-        wordStarts: "-./",
-        regions: [
-            .lineComment("#", when: .shellComment),
-            .string("\"", inner: substitutions + [expansionInString], spansLines: true),
-            .string("'", escape: nil, spansLines: true),
-            .string("$'", "'", spansLines: true),
-            .backticks,
-            .arithmetic("$("),
-            .arithmetic("("),
-            // Its patterns end in a `)`, which closes nothing around it.
-            CodeRegion("case", "esac", .keyword, .code(nil), when: .caseStatement, spansLines: true),
-            .interpolation("$(", ")", nested: "("),
-            .interpolation("<(", ")", nested: "("),
-            .interpolation(">(", ")", nested: "("),
-            // A `}` in quotes does not close, and all of the expansion has one colour.
-            CodeRegion("${", "}", nested: "{", .type, .text(escape: .backslash, inner: [
-                CodeRegion("\"", "\"", .type, .text(escape: .backslash)),
-                CodeRegion("'", "'", .type),
-                CodeRegion("$'", "'", .type, .text(escape: .backslash)),
-            ])),
-            .token("<<<"),
-            CodeRegion("<<", nil, .literal, when: .hereDocument, spansLines: true),
-            // A quote after a backslash opens nothing, unless that one is itself after one.
-            .token("\\\""),
-            .token("\\'"),
-            .token("\\\\"),
-            .token("\\`"),
-            // Nor does the second `$` of `$$` begin a `$'`.
-            .token("$$"),
-        ]
-    )
+    private static func expansionInString(
+        when condition: CodeRegion.Condition = .none, quotes: [CodeRegion] = []
+    ) -> CodeRegion {
+        let doubleQuoted = CodeRegion.string("\"", inner: substitutions, spansLines: true)
+        return CodeRegion(
+            "${", "}", nested: "${", .literal,
+            .text(escape: .backslash, inner: substitutions + [doubleQuoted] + quotes),
+            when: condition, spansLines: true
+        )
+    }
+
+    private static let shell = shellDialect(["bash", "sh", "shell", "ksh"], expansions: expansionsInString)
+    /// zsh takes a lone `'` in a pattern within a string for itself, which bash does not.
+    private static let zsh = shellDialect(["zsh"], expansions: [expansionInString()])
+
+    private static func shellDialect(_ names: [String], expansions: [CodeRegion]) -> CodeLanguage {
+        CodeLanguage(
+            names,
+            keywords: """
+                break case continue declare do done elif else esac eval exec exit export fi for function if in local readonly
+                return select set shift source then trap unset until while
+                """,
+            functions: """
+                alias awk brew cat cd chmod chown cp curl cut docker echo find git grep head kill ln ls make mkdir mv node npm
+                npx pip printf pwd python python3 read rm sed sort ssh sudo tail tar tee test touch tr uniq wait wc wget which
+                xargs
+                """,
+            sigils: ["$": .type],
+            wordStarts: "-./",
+            regions: [
+                .lineComment("#", when: .shellComment),
+                .string("\"", inner: substitutions + expansions, spansLines: true),
+                .string("'", escape: nil, spansLines: true),
+                .string("$'", "'", spansLines: true),
+                .backticks,
+                .arithmetic("$("),
+                .arithmetic("("),
+                // Its patterns end in a `)`, which closes nothing around it.
+                CodeRegion("case", "esac", .keyword, .code(nil), when: .caseStatement, spansLines: true),
+                .interpolation("$(", ")", nested: "("),
+                .interpolation("<(", ")", nested: "("),
+                .interpolation(">(", ")", nested: "("),
+                // A `}` in quotes does not close, and all of the expansion has one colour.
+                CodeRegion("${", "}", nested: "{", .type, .text(escape: .backslash, inner: [
+                    CodeRegion("\"", "\"", .type, .text(escape: .backslash)),
+                    CodeRegion("'", "'", .type),
+                    CodeRegion("$'", "'", .type, .text(escape: .backslash)),
+                ])),
+                .token("<<<"),
+                CodeRegion("<<", nil, .literal, when: .hereDocument, spansLines: true),
+                // A quote after a backslash opens nothing, unless that one is itself after one.
+                .token("\\\""),
+                .token("\\'"),
+                .token("\\\\"),
+                .token("\\`"),
+                // Nor does the second `$` of `$$` begin a `$'`.
+                .token("$$"),
+            ]
+        )
+    }
 
     private static let c = cFamily(["c", "h", "objective-c", "objc"])
     private static let cPlusPlus = cFamily(

@@ -193,6 +193,56 @@ private let sidebarWidth: CGFloat = 250
         #expect(skipped.isEmpty)
     }
 
+    /// Option and Page Down and Up, which AppKit leaves undone, and their variants with Shift.
+    @Test(arguments: [false, true])
+    func aPageTakesTheCaretOrTheMovingEndOfTheSelectionAlong(extending: Bool) async throws {
+        let document = await openDocument(longText, mode: .live) {
+            $0.cover(top: toolbarHeight, left: 0)
+            $0.controller.topFadeHeight = 22
+        }
+        let textView = document.controller.primary.textView
+        let anchor = offset(of: "## Section 6", in: longText)
+        textView.setSelectedRange(NSRange(location: anchor, length: 0))
+        textView.scrollRangeToVisible(textView.selectedRange())
+        try await document.settle()
+
+        /// Pages, and tells where in the text the end that moved is, which is to be in view.
+        func page(_ forward: Bool) async throws -> Int {
+            let command = switch (forward, extending) {
+            case (true, false): #selector(NSResponder.pageDown(_:))
+            case (false, false): #selector(NSResponder.pageUp(_:))
+            case (true, true): #selector(NSResponder.pageDownAndModifySelection(_:))
+            case (false, true): #selector(NSResponder.pageUpAndModifySelection(_:))
+            }
+            textView.doCommand(by: command)
+            try await document.settle()
+            let selection = textView.selectedRange()
+            if extending {
+                #expect(selection.location == anchor || selection.upperBound == anchor)
+            } else {
+                #expect(selection.length == 0)
+            }
+            let end = selection.location == anchor ? selection.upperBound : selection.location
+            let line = try #require(document.position(ofCharacterAt: end))
+            let drop = line.y + textView.textContainerOrigin.y - document.scrollOffset
+            #expect(drop >= 22 && drop < document.viewportHeight)
+            return end
+        }
+
+        var down = [anchor]
+        for _ in 0..<3 {
+            down.append(try await page(true))
+        }
+        // Many lines at a time, which here are at most 80 characters long.
+        #expect(zip(down, down.dropFirst()).allSatisfy { $1 - $0 > 300 })
+
+        // Back to within a line of where it was, and once more to the other side of where it started.
+        for earlier in down.dropLast().reversed() {
+            #expect(abs(try await page(false) - earlier) < 160)
+        }
+        #expect(try await page(false) < anchor - 300)
+    }
+
     /// As when the design changes under a document in a tab that is not in front.
     @Test func aTopThatStartsToFadeKeepsTheLineAtTheTopBelowTheFade() async throws {
         let document = await openDocument(longText) {

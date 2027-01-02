@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import MarkdownEditor
 @testable import MarkLeaf
 
 private let never = Duration.seconds(3600)
@@ -95,7 +96,9 @@ struct OpeningTests {
         await desk.session.open(desk.folder.appendingPathComponent(name))
         #expect(desk.answers.asked == (isChangedOutside ? [.unsaved("a.md")] : []))
         #expect(desk.shown == (isChangedOutside ? "theirs" : "EDIT alpha"))
-        #expect(desk.session.isEditing == !isChangedOutside)
+        // Read again or not, the document stays as the reader had it.
+        #expect(desk.session.isEditing)
+        #expect(desk.session.documentController.primary.textView.isEditable)
         #expect(desk.session.fileURL == a)
     }
 }
