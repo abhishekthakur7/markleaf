@@ -122,6 +122,15 @@ final class MarkdownPane: NSObject {
         applyTheme()
     }
 
+    /// Has the relative paths of the text shown resolve against `baseURL`.
+    func setBaseURL(_ baseURL: URL?) {
+        viewport.keepPlace {
+            embeds.reset(to: EmbedContext(baseURL: baseURL))
+            embeds.update(for: document, text: text as NSString)
+            invalidateDisplay()
+        }
+    }
+
     /// Runs `replace`, which has `newer`, a later version of the text, take the place of the one shown,
     /// and leaves the line at the top of the view and the selection as near to where they were as that
     /// allows.

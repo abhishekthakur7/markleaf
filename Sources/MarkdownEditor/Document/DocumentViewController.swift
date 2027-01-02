@@ -123,6 +123,12 @@ public final class DocumentViewController: NSViewController {
         }
     }
 
+    /// Has relative paths resolve against `baseURL` from now on, for a document whose file has moved.
+    public func move(to baseURL: URL?) {
+        // The preview has the embeds while there is one, and hands them back with the folder they go by.
+        (preview ?? primary).setBaseURL(baseURL)
+    }
+
     /// Puts the heading's line at the top of the view, below any fade, or as near to it as the end of the
     /// document allows.
     public func scroll(to item: DocumentOutline.Item) {

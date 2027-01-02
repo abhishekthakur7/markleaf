@@ -10,12 +10,58 @@ struct DocumentFile: Equatable, Sendable {
         static let readOnly = Self(rawValue: 1 << 1)
     }
 
-    let url: URL
+    /// A path, and a hold on the file there that still leads to it once it is moved or renamed.
+    struct Location: Equatable, Sendable {
+        let url: URL
+        private let reference: NSURL?
+
+        init(_ url: URL) {
+            self.url = url
+            // A URL keeps what it has read of its file, which may be one since replaced.
+            var fresh = url
+            fresh.removeAllCachedResourceValues()
+            reference = CFURLCreateFileReferenceURL(nil, fresh as CFURL, nil)?.takeRetainedValue()
+        }
+
+        /// The location as it is now. Its url is another only if the file was moved or renamed, and
+        /// not to the Trash. Something else put at the path is held from then on.
+        var current: Location {
+            reference?.removeAllCachedResourceValues()
+            let found = reference?.filePathURL
+            var here = stat()
+            if lstat(url.path, &here) == 0 {
+                // A change of case alone leaves the old spelling leading to the file.
+                let isRespelled = found.map {
+                    let (new, old) = ($0.lastPathComponent, url.lastPathComponent)
+                    return new != old && new.caseInsensitiveCompare(old) == .orderedSame
+                        && DocumentFile.isSameFile($0, url)
+                } ?? false
+                // A folder in the file's place is not to be followed about.
+                if !isRespelled { return here.st_mode & S_IFMT == S_IFDIR ? self : Location(url) }
+            }
+            guard let found, !Self.isInTrash(found) else { return self }
+            // Under the folder as it was written, for a file that is still in it.
+            let folder = url.deletingLastPathComponent()
+            return Location(
+                DocumentFile.isSameFile(found.deletingLastPathComponent(), folder)
+                    ? folder.appendingPathComponent(found.lastPathComponent) : found.standardizedFileURL
+            )
+        }
+
+        private static func isInTrash(_ url: URL) -> Bool {
+            var relationship = FileManager.URLRelationship.other
+            try? FileManager.default.getRelationship(&relationship, of: .trashDirectory, in: [], toItemAt: url)
+            return relationship != .other
+        }
+    }
+
+    var location: Location
     /// The byte order mark the file was read with, or nothing. It is not part of the text, and goes
     /// back in front of it in the file.
     private let byteOrderMark: String
     private var digest: SHA256.Digest
 
+    var url: URL { location.url }
     var name: String { url.lastPathComponent }
 
     /// What is not text, a directory such as a file package included, throws
@@ -30,7 +76,7 @@ struct DocumentFile: Equatable, Sendable {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let byteOrderMark = data.starts(with: "\u{FEFF}".utf8) ? "\u{FEFF}" : ""
         guard let text = String(validating: data.dropFirst(byteOrderMark.utf8.count), as: UTF8.self) else { throw notText }
-        return (Self(url: url, byteOrderMark: byteOrderMark, digest: SHA256.hash(data: data)), text)
+        return (Self(location: Location(url), byteOrderMark: byteOrderMark, digest: SHA256.hash(data: data)), text)
     }
 
     /// Whether this is the file `earlier` is of, by whatever path, and holds what `earlier` last did.
@@ -74,6 +120,8 @@ struct DocumentFile: Equatable, Sendable {
             try contents.write(to: target, atomically: true, encoding: .utf8)
         }
         digest = SHA256.hash(data: Data(contents.utf8))
+        // A save puts a new file in the old one's place.
+        location = Location(url)
     }
 
     private func refusal(toWrite target: URL) -> CocoaError? {

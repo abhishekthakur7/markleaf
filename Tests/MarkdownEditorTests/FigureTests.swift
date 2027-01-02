@@ -156,6 +156,26 @@ enum Trouble {
     }
 
     @Test(arguments: [false, true])
+    func aDocumentMovedToAnotherFolderShowsThePicturesThere(isBesideAPreview: Bool) async throws {
+        let first = try TestImages(), second = try TestImages()
+        try first.write("picture.png", width: 300, height: 100)
+        try second.write("picture.png", width: 300, height: 200)
+        let document = await openDocument("Above\n\n![](picture.png)\n", liveEditLineLimit: 1, baseURL: first.directory)
+        if isBesideAPreview {
+            await document.controller.setPresentation(.editing)
+        }
+        let pane = document.controller.preview ?? document.controller.primary
+        _ = try await shownPicture(in: pane, of: document)
+
+        document.controller.move(to: second.directory)
+        _ = await waitUntil {
+            document.renderNow()
+            return (firstView(ImageView.self, in: pane.textView)?.layer?.contents as? IOSurface)?.height == 200
+        }
+        #expect(try await shownPicture(in: pane, of: document).imageHeight == 200)
+    }
+
+    @Test(arguments: [false, true])
     func editingBesideAPreviewDoesNotChangeWhatAPictureShows(isAddedWhileEditing: Bool) async throws {
         let images = try TestImages()
         try images.write("picture.png", width: 200, height: 100)

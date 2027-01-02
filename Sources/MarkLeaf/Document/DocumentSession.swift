@@ -38,7 +38,7 @@ final class DocumentSession {
     private enum Source {
         case text(DocumentFile)
         /// A file that is not text, with nothing in it to read, edit or save.
-        case notText(URL)
+        case notText(DocumentFile.Location)
     }
 
     nonisolated static let readFromDisk: Read = { url in
@@ -58,8 +58,11 @@ final class DocumentSession {
     var errorMessage: String?
     /// Called after every change the reader makes to the text.
     @ObservationIgnored var onEdit: () -> Void = {}
-    /// The file asked for last, until it is shown or given up.
-    private var pendingOpen: (url: URL, isSlow: Bool)?
+    /// How the text on screen is shown, which the file's name said when it was read.
+    private(set) var kind = DocumentKind.markdown
+    /// The file asked for last, until it is shown or given up. `isCatchUp`: nobody asked for it, it
+    /// is the file shown being read again in case it has changed.
+    private var pendingOpen: (url: URL, isSlow: Bool, isCatchUp: Bool)?
     private let prompts: any ReaderPrompts
     private let questions: QuestionGate
     private let read: Read
@@ -114,7 +117,7 @@ final class DocumentSession {
     var fileURL: URL? {
         switch source {
         case .text(let file): file.url
-        case .notText(let url): url
+        case .notText(let location): location.url
         case nil: nil
         }
     }
@@ -125,16 +128,14 @@ final class DocumentSession {
     /// The name of the file shown, or while there is none, of the one on its way.
     var name: String? { (fileURL ?? pendingOpen?.url)?.lastPathComponent }
 
-    /// Ends when no file is left on its way, or nil if none is.
-    var arrival: Task<Void, Never>? { pendingOpen == nil ? nil : opening }
+    /// Ends when no file is left on its way, or nil if none that was asked for is.
+    var arrival: Task<Void, Never>? { pendingOpen?.isCatchUp == false ? opening : nil }
 
     /// Whether there is neither a file here nor one on its way.
     var isEmpty: Bool { targetURL == nil }
 
     /// Whether there is a text to read and edit.
     var hasText: Bool { file != nil }
-
-    var kind: DocumentKind { fileURL.map(DocumentKind.init(fileAt:)) ?? .markdown }
 
     var hasUnsavedChanges: Bool {
         guard case .unsaved = changes else { return false }
@@ -147,12 +148,12 @@ final class DocumentSession {
     }
 
     var pageNotice: PageNotice? {
-        if let pendingOpen {
+        if let pendingOpen, !pendingOpen.isCatchUp {
             return pendingOpen.isSlow ? .opening(pendingOpen.url.lastPathComponent) : nil
         }
         return switch source {
         case .text: nil
-        case .notText(let url): .cannotDisplay(url.lastPathComponent)
+        case .notText(let location): .cannotDisplay(location.url.lastPathComponent)
         case nil: .noDocument
         }
     }
@@ -167,12 +168,66 @@ final class DocumentSession {
     /// and the task ends when no file is left on its way.
     @discardableResult
     func request(_ url: URL) -> Task<Void, Never> {
-        requestedURL = url
         didNotArrive = false
+        return bringIn(url, toCatchUp: false)
+    }
+
+    /// Brings the document up to what has become of its file outside the app: it goes where a moved
+    /// file went, and without unsaved changes shows new contents. The reader is asked nothing. The
+    /// task, if there is one, ends when the file has been read.
+    @discardableResult
+    func catchUp() -> Task<Void, Never>? {
+        guard !questions.isAsking else { return nil }
+        follow()
+        if let pendingOpen { return pendingOpen.isCatchUp ? opening : nil }
+        guard !hasUnsavedChanges, let fileURL else { return nil }
+        return bringIn(fileURL, toCatchUp: true)
+    }
+
+    /// Goes where the file was moved to, if it was.
+    func followFile() {
+        // A question that is up is about the file as it was.
+        guard !questions.isAsking else { return }
+        follow()
+    }
+
+    private func follow() {
+        let old = fileURL
+        switch source {
+        case .text(var file):
+            let location = file.location.current
+            guard location != file.location else { return }
+            file.location = location
+            source = .text(file)
+        case .notText(let location):
+            let current = location.current
+            guard current != location else { return }
+            source = .notText(current)
+        case nil:
+            return
+        }
+        guard let old, let new = fileURL, old.path != new.path else { return }
+        // A catch-up on its way is for the name the file had.
+        if pendingOpen?.isCatchUp == true {
+            pendingOpen = nil
+            requestedURL = nil
+            awaitedRead?.finish()
+        }
+        let folder = new.deletingLastPathComponent()
+        if folder.path != old.deletingLastPathComponent().path {
+            documentController.move(to: folder)
+        }
+    }
+
+    private func bringIn(_ url: URL, toCatchUp: Bool) -> Task<Void, Never> {
+        requestedURL = url
         awaitedRead?.finish()
-        pendingOpen = (url, pendingOpen?.isSlow ?? false)
+        let wasAwaited = arrival != nil
+        pendingOpen = (url, wasAwaited && pendingOpen?.isSlow == true, toCatchUp)
+        if !toCatchUp, !wasAwaited {
+            startWaiting()
+        }
         if let opening { return opening }
-        startWaiting()
         let task = Task {
             while let url = requestedURL {
                 requestedURL = nil
@@ -215,7 +270,7 @@ final class DocumentSession {
     func mayCloseWindow() -> Bool {
         let choice = settleUnsavedChanges()
         // A file already being opened takes those edits with it.
-        if changes == .givenUp, let fileURL, pendingOpen == nil {
+        if changes == .givenUp, let fileURL, arrival == nil {
             request(fileURL)
         }
         return choice != .cancel
@@ -224,9 +279,10 @@ final class DocumentSession {
     /// Saves or gives up any unsaved changes, as the reader chooses. `cancel` leaves them as they are,
     /// and where there are none the answer is `discard`.
     private func settleUnsavedChanges() -> UnsavedChangesChoice {
-        guard hasUnsavedChanges, let file else { return .discard }
+        guard hasUnsavedChanges else { return .discard }
         return askingAlone(otherwise: .cancel) {
-            switch prompts.unsavedChanges(in: file.name) {
+            follow()
+            switch prompts.unsavedChanges(in: name ?? title) {
             case .save:
                 return write() ? .save : .cancel
             case .cancel:
@@ -272,14 +328,17 @@ final class DocumentSession {
         // A question that is up may be about the document this file is to replace.
         await questions.answered()
         // A read that has arrived can have been superseded or withdrawn too.
-        guard requestedURL == nil, pendingOpen != nil else { return }
+        guard requestedURL == nil, let isCatchUp = pendingOpen?.isCatchUp else { return }
+        // What was typed meanwhile stays, and saving it will ask about the file.
+        if isCatchUp, hasUnsavedChanges { return }
         let next: (source: Source, text: String)
         do {
             let contents = try result.get()
             next = (.text(contents.file), contents.text)
         } catch CocoaError.fileReadInapplicableStringEncoding {
-            next = (.notText(url), "")
+            next = (.notText(DocumentFile.Location(url)), "")
         } catch {
+            if isCatchUp { return }
             // Better no document than one that passes given up edits off as its own.
             if changes == .givenUp {
                 await closeDocument()
@@ -289,7 +348,12 @@ final class DocumentSession {
             return
         }
         // A file asked for while it is on screen stays as the reader has it.
-        if !changes.holdsGivenUpEdits, let file, case .text(let found) = next.source, found.isUnchanged(since: file) { return }
+        // One renamed to another kind of file is set anew, though not at the cost of unsaved edits.
+        if !changes.holdsGivenUpEdits, let file, case .text(let found) = next.source, found.isUnchanged(since: file),
+           hasUnsavedChanges || kind == DocumentKind(fileAt: file.url) {
+            return
+        }
+        if isCatchUp, case .notText = source, case .notText = next.source { return }
         guard settleUnsavedChanges() != .cancel else { return }
         // Saving, whether just now or while the file was on its way, may have written to it.
         guard savesMade == savesBefore else {
@@ -305,6 +369,7 @@ final class DocumentSession {
                 keepingPlace: isReadAgain
             )
             source = next.source
+            kind = DocumentKind(fileAt: url)
             changes = .none
             if staysInEditing, hasText {
                 isEditing = true
@@ -319,6 +384,7 @@ final class DocumentSession {
     private func closeDocument() async {
         await takeDocumentAway {
             source = nil
+            kind = .markdown
             changes = .none
             await documentController.load(text: "", baseURL: nil)
         }
@@ -358,12 +424,16 @@ final class DocumentSession {
     }
 
     private func write() -> Bool {
+        // Or a renamed file would be made again under its old name.
+        follow()
         guard var target = file else { return false }
         var accepted: DocumentFile.Hazards = []
         // The file can meet with another hazard while the question is up.
         while case let hazards = target.hazards, !hazards.isSubset(of: accepted) {
             guard prompts.savesAnyway(target.name, despite: hazards), target == file else { return false }
             accepted.formUnion(hazards)
+            follow()
+            target = file ?? target
         }
         do {
             try target.write(documentController.text, accepting: accepted)

@@ -135,11 +135,25 @@ final class Workspace {
         }
     }
 
-    func select(_ tab: DocumentSession) {
-        guard index(of: tab) != nil else { return }
+    /// Brings the tab forward, caught up with its file. The task, if there is one, ends when the file
+    /// has been read.
+    @discardableResult
+    func select(_ tab: DocumentSession) -> Task<Void, Never>? {
+        guard index(of: tab) != nil else { return nil }
         dress(tab)
         front = tab
+        let catchingUp = tab.catchUp()
         revealFront()
+        return catchingUp
+    }
+
+    /// For the reader's return to the app, as files can have changed while they were in another.
+    func catchUp() {
+        for tab in tabs {
+            tab.followFile()
+        }
+        front.catchUp()
+        folder?.refresh()
     }
 
     func selectNext() {
@@ -199,6 +213,10 @@ final class Workspace {
 
     /// The tab that has the file, or else the one still showing it on its way to another.
     private func tab(of url: URL) -> DocumentSession? {
+        // A file that was moved is looked for where it is now.
+        for tab in tabs {
+            tab.followFile()
+        }
         func isOfURL(_ other: URL?) -> Bool {
             other.map { DocumentFile.isSameFile($0, url) } ?? false
         }
@@ -265,9 +283,11 @@ final class Workspace {
 
     /// Brings forward the tab that has the file. One on its way to another file stays with this one.
     private func select(_ tab: DocumentSession, showing url: URL) async {
-        select(tab)
+        let catchingUp = select(tab)
         if let target = tab.targetURL, !DocumentFile.isSameFile(target, url) {
             await tab.open(url)
+        } else {
+            await catchingUp?.value
         }
     }
 

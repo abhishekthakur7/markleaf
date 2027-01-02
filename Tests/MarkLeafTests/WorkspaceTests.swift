@@ -178,6 +178,11 @@ struct WorkspaceTests {
         #expect(!tab.hasText)
         await tab.setEditing(true)
         #expect(!tab.isEditing)
+        let renamed = desk.folder.appendingPathComponent("renamed-\(name)")
+        try FileManager.default.moveItem(at: picture, to: renamed)
+        await workspace.preview(renamed)
+        #expect(workspace.tabs.count == 1)
+        #expect(tab.pageNotice == .cannotDisplay(renamed.lastPathComponent))
         #expect(workspace.errorMessage == nil)
     }
 
