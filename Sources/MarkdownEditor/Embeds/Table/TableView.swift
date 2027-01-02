@@ -5,12 +5,14 @@ import MarkdownCore
 /// of these, as wide as the table, which this one scrolls.
 final class TableView: NSView {
     private let layout: TableLayout
+    private let place: SidewaysScrollView.Place
     /// The width the table was set for, in the one that is scrolled.
     private var pageWidth: CGFloat?
     private var scrollView: SidewaysScrollView?
 
-    init(layout: TableLayout, pageWidth: CGFloat? = nil) {
+    init(layout: TableLayout, place: SidewaysScrollView.Place = .init(), pageWidth: CGFloat? = nil) {
         self.layout = layout
+        self.place = place
         self.pageWidth = pageWidth
         super.init(frame: .zero)
     }
@@ -45,19 +47,14 @@ final class TableView: NSView {
         }
         let table = scrollView?.documentView as? TableView ?? TableView(layout: layout, pageWidth: bounds.width)
         table.pageWidth = bounds.width
-        table.setFrameSize(size)
         table.needsDisplay = true
-        let scrollView = scrollView ?? SidewaysScrollView(content: table)
-        scrollView.frame = bounds
+        let scrollView = scrollView ?? SidewaysScrollView(content: table, place: place)
+        scrollView.arrange(in: bounds, contentSize: size)
         if self.scrollView == nil {
             addSubview(scrollView)
             self.scrollView = scrollView
             needsDisplay = true
         }
-        // A wider page, or a narrower table, may leave less to the side than was scrolled past.
-        let clipView = scrollView.contentView
-        clipView.scroll(to: clipView.constrainBoundsRect(clipView.bounds).origin)
-        scrollView.reflectScrolledClipView(clipView)
     }
 
     override func draw(_ dirtyRect: NSRect) {

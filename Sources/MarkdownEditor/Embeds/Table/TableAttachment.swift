@@ -7,6 +7,8 @@ final class TableAttachment: EmbedAttachment {
     /// document up front.
     private var layout: TableLayout?
     private var theme: Theme?
+    /// Where it was scrolled to sideways, for the next view made of it.
+    private var place = SidewaysScrollView.Place()
 
     init(content: TableContent) {
         self.content = content
@@ -21,6 +23,10 @@ final class TableAttachment: EmbedAttachment {
         layout = TableLayout(content: content, style: look.theme.table)
     }
 
+    override func takeOver(from former: EmbedAttachment) {
+        place = (former as? TableAttachment)?.place ?? place
+    }
+
     override func size(fitting width: CGFloat) -> CGSize {
         guard let size = layout?.measure(fitting: width).size else { return .zero }
         // A table wider than the page is scrolled sideways in that much of it.
@@ -28,6 +34,6 @@ final class TableAttachment: EmbedAttachment {
     }
 
     @MainActor override func makeView() -> NSView? {
-        layout.map { TableView(layout: $0) }
+        layout.map { TableView(layout: $0, place: place) }
     }
 }

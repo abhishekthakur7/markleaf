@@ -65,20 +65,21 @@ func aNarrowColumnIsNotSqueezedByWideOnes(source: String, page: CGFloat) throws 
     }
     let style = Theme(DocumentStyle(design: .native)).table
     let layout = TableLayout(content: content, style: style)
-    let widths = layout.measure(fitting: page).columnWidths
+    let measurement = layout.measure(fitting: page)
     let needed = layout.rows.compactMap { $0.last?.size().width }.max() ?? 0
-    #expect(try #require(widths.last) - style.columnGap >= needed, "\(widths)")
+    #expect(try #require(measurement.columnWidths.last) - measurement.gap >= needed, "\(measurement.columnWidths)")
 }
 
 /// Apart from the test, as the compiler takes too long over them as its arguments.
 private let crowdedTables: [(source: String, page: CGFloat, isWider: Bool)] = {
-    // Too many columns for the page with the usual gaps between them, and for a narrow page with any.
+    // Too many columns, and then too long words, for the page with the usual gaps between them, and for a
+    // narrower page with any.
     let manyColumns: String = String(repeating: "| 2027 ", count: 18) + "|\n" + String(repeating: "|---", count: 18) + "|"
     // A web address, one longer than a column gets, and short words beside them.
     let address: String = "https://example.com/q/summary.csv"
     let endlessAddress: String = "https://example.com/" + String(repeating: "reports/", count: 23)
     let longWords: String = "| a | b | c |\n|---|---|---|\n| " + address + " | " + endlessAddress + " | a b c d e f g h |"
-    return [(manyColumns, 720, false), (manyColumns, 400, true), (longWords, 500, true)]
+    return [(manyColumns, 720, false), (manyColumns, 400, true), (longWords, 610, false), (longWords, 500, true)]
 }()
 
 @MainActor
@@ -103,21 +104,34 @@ func noColumnOfATableIsTooNarrowToRead(source: String, page: CGFloat, isWider: B
     #expect(isWider ? measurement.size.width > page : measurement.size.width == page, "\(measurement.size)")
     #expect(abs(measurement.columnWidths.reduce(0, +) - measurement.size.width) < 0.01)
     if isWider {
+        #expect(measurement.gap == style.columnGap / 3)
         #expect(widths.allSatisfy { $0 <= longestLine + 0.01 }, "\(widths)")
     }
 }
 
-/// Only the rows in sight are drawn again, which must come out as they do when all are.
+/// Some rows of a long table, and some columns of one wider than its page.
+private let partsOfTables: [(source: String, page: CGFloat, part: CGSize)] = {
+    let rows: String = (1...40).map { "| \($0) | row<br>\($0) |" }.joined(separator: "\n")
+    let long: String = "| n | text |\n|---|---|\n" + rows
+    let cells: String = (1...8).map { "column \($0)" }.joined(separator: " | ")
+    let wide: String = "| " + cells + " |\n" + String(repeating: "|---", count: 8) + "|\n| " + cells + " |"
+    return [(long, 300, CGSize(width: CGFloat.infinity, height: 90)), (wide, 300, CGSize(width: 90, height: CGFloat.infinity))]
+}()
+
+/// Only what is in sight is drawn again, which must come out as it does when all is.
 @MainActor
-@Test func partOfATableIsDrawnAsItIsWithTheWholeOfIt() throws {
-    let source = "| n | text |\n|---|---|\n" + (1...40).map { "| \($0) | row<br>\($0) |" }.joined(separator: "\n")
+@Test(arguments: partsOfTables)
+func partOfATableIsDrawnAsItIsWithTheWholeOfIt(source: String, page: CGFloat, part: CGSize) throws {
     guard case .table(let content) = try #require(MarkdownParser.parse(source).blocks.first).kind else {
         Issue.record("not a table")
         return
     }
     let layout = TableLayout(content: content, style: Theme(DocumentStyle(design: .editorial)).table)
-    let view = TableView(layout: layout)
-    view.frame = CGRect(origin: .zero, size: layout.measure(fitting: 300).size)
+    let view = TableView(layout: layout, pageWidth: page)
+    view.frame = CGRect(origin: .zero, size: layout.measure(fitting: page).size)
+    let size = CGSize(width: min(part.width, view.bounds.width), height: min(part.height, view.bounds.height))
+    try #require(size != view.bounds.size)
+    try #require(part.width.isInfinite || view.bounds.width > page)
 
     func drawing(of rect: CGRect) throws -> NSBitmapImageRep {
         let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: rect))
@@ -126,12 +140,16 @@ func noColumnOfATableIsTooNarrowToRead(source: String, page: CGFloat, isWider: B
     }
     let whole = try drawing(of: view.bounds)
     let scale = whole.pixelsWide / Int(view.bounds.width)
-    // The top of the table, some rows of its middle and its end.
-    for top in [0, (view.bounds.height / 2).rounded(), view.bounds.height - 90] {
-        let part = try drawing(of: CGRect(x: 0, y: top, width: view.bounds.width, height: 90))
-        let differing = (0..<part.pixelsHigh).filter { y in
-            (0..<part.pixelsWide).contains { x in part.colorAt(x: x, y: y) != whole.colorAt(x: x, y: Int(top) * scale + y) }
+    // The start of the table, some of its middle and its end.
+    for fraction in [0, 0.5, 1] as [CGFloat] {
+        let left = ((view.bounds.width - size.width) * fraction).rounded(.down)
+        let top = ((view.bounds.height - size.height) * fraction).rounded(.down)
+        let drawn = try drawing(of: CGRect(origin: CGPoint(x: left, y: top), size: size))
+        let differs = (0..<drawn.pixelsHigh).contains { y in
+            (0..<drawn.pixelsWide).contains { x in
+                drawn.colorAt(x: x, y: y) != whole.colorAt(x: Int(left) * scale + x, y: Int(top) * scale + y)
+            }
         }
-        #expect(differing == [], "from \(top)")
+        #expect(!differs, "from \(left), \(top)")
     }
 }

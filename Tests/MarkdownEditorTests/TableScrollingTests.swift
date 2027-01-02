@@ -48,21 +48,20 @@ private func scrollEvent(across: Int32, down: Int32, phase: Int64 = 0, momentum:
 @Test func aTableScrollsSidewaysOnlyWhileItIsWiderThanThePage() async throws {
     let document = await openDocument(wideTable, style: DocumentStyle(design: .native), width: narrowWindow)
 
-    func expectScrollingToTheLastColumn() async throws {
-        let table = try await shownTable(in: document)
-        #expect(table.frame.width <= (document.textWidth ?? 0))
-        let scrolled = try scrollView(of: table)
-        let content = try #require(scrolled.documentView)
-        #expect(scrolled.contentView.bounds.minX == 0)
-        let farAcross = try scrollEvent(across: 10_000, down: 0)
-        // AppKit can drop a step given to a scroll view just made, so the wheel goes on turning.
-        #expect(await waitUntil {
-            scrolled.scrollWheel(with: farAcross)
-            return abs(scrolled.contentView.bounds.maxX - content.frame.width) < 1
-        })
+    func isAtTheLastColumn(_ scrolled: NSScrollView) -> Bool {
+        abs(scrolled.contentView.bounds.maxX - (scrolled.documentView?.frame.width ?? 0)) < 1
     }
 
-    try await expectScrollingToTheLastColumn()
+    let table = try await shownTable(in: document)
+    #expect(table.frame.width <= (document.textWidth ?? 0))
+    let scrolled = try scrollView(of: table)
+    #expect(scrolled.contentView.bounds.minX == 0)
+    let farAcross = try scrollEvent(across: 10_000, down: 0)
+    // AppKit can drop a step given to a scroll view just made, so the wheel goes on turning.
+    #expect(await waitUntil {
+        scrolled.scrollWheel(with: farAcross)
+        return isAtTheLastColumn(scrolled)
+    })
 
     document.resizeWindow(width: 1_200, height: 600)
     #expect(await waitUntil {
@@ -77,7 +76,27 @@ private func scrollEvent(across: Int32, down: Int32, phase: Int64 = 0, momentum:
         let table = firstView(TableView.self, in: document.controller.primary.textView)
         return table.map { $0.frame.width < narrowWindow } ?? false
     })
-    try await expectScrollingToTheLastColumn()
+    // Left at the far end, it is there still.
+    #expect(isAtTheLastColumn(try scrollView(of: try await shownTable(in: document))))
+}
+
+@MainActor
+@Test func aTableStaysWhereItWasScrolledToInAViewMadeAnew() async throws {
+    let document = await openDocument(wideTable, style: DocumentStyle(design: .native), width: narrowWindow)
+    let table = try await shownTable(in: document)
+    let scrolled = try scrollView(of: table)
+    scrolled.contentView.scroll(to: NSPoint(x: 70, y: 0))
+    scrolled.reflectScrolledClipView(scrolled.contentView)
+
+    document.controller.style = DocumentStyle(design: .editorial)
+    var later: NSScrollView?
+    #expect(await waitUntil {
+        document.renderNow()
+        let made = firstView(TableView.self, in: document.controller.primary.textView)
+        later = made.flatMap { $0 === table ? nil : firstView(NSScrollView.self, in: $0) }
+        return later != nil
+    })
+    #expect(later?.contentView.bounds.minX == 70)
 }
 
 /// Stands where the text would. The document's scroll view, given these events for real, waits on the event
@@ -111,63 +130,81 @@ func aMouseWheelOverAWideTableScrollsEitherItOrWhatEnclosesIt(sideways: Bool) as
     }
 }
 
-/// A gesture is for what its first movement points at, however it drifts afterwards, momentum included. A
-/// sideways one is given as momentum alone, as fingers sent to a real scroll view end the test process.
+/// What a trackpad sends, one sample after another, and what should come of it.
+private struct Swipe: Sendable, CustomTestStringConvertible {
+    struct Sample: Sendable {
+        var across: Int32 = 0
+        var down: Int32 = 0
+        var phase: Int64 = 0
+        var momentum: Int64 = 0
+    }
+
+    let testDescription: String
+    let samples: [Sample]
+    /// How many of them reach what encloses the table.
+    let passedOn: Int
+    var scrollsTable = false
+}
+
+private let (began, changed, ended, mayBegin): (Int64, Int64, Int64, Int64) = (1, 2, 4, 128)
+
+// Fingers that start, sent to a real scroll view, can end the test process, so those meant for the table
+// are given no start.
+private let swipes: [Swipe] = [
+    Swipe(testDescription: "sideways, then drifting down", samples: [
+        .init(across: 30, down: 4, phase: changed),
+        .init(across: 5, down: 60, phase: changed),
+        .init(across: 5, down: 60, momentum: changed),
+    ], passedOn: 0, scrollsTable: true),
+    Swipe(testDescription: "down, then drifting sideways", samples: [
+        .init(phase: mayBegin),
+        .init(phase: began),
+        .init(across: 4, down: 30, phase: changed),
+        .init(across: 60, down: 5, phase: changed),
+        .init(phase: ended),
+        .init(across: 60, down: 5, momentum: changed),
+    ], passedOn: 6),
+    Swipe(testDescription: "a small first movement that turns down", samples: [
+        .init(across: 3, down: 2, phase: began),
+        .init(across: 2, down: 40, phase: changed),
+        .init(across: 60, down: 5, phase: changed),
+    ], passedOn: 3),
+    Swipe(testDescription: "nearly as far down as sideways", samples: [
+        .init(phase: began),
+        .init(across: 22, down: 20, phase: changed),
+        .init(across: 60, down: 5, phase: changed),
+    ], passedOn: 3),
+    Swipe(testDescription: "one whose start was missed, after one that went down", samples: [
+        .init(phase: began),
+        .init(across: 4, down: 30, phase: changed),
+        .init(phase: ended),
+        .init(across: 60, down: 5, phase: changed),
+    ], passedOn: 3, scrollsTable: true),
+]
+
 @MainActor
-@Test(arguments: [false, true])
-func aWholeGestureOverAWideTableIsForOneScrollViewOnly(startsSideways: Bool) async throws {
+@Test(arguments: swipes)
+private func aWholeGestureOverAWideTableIsForOneScrollViewOnly(_ swipe: Swipe) async throws {
     let document = await openDocument(wideTable, style: DocumentStyle(design: .native), width: narrowWindow)
     let scrolled = try scrollView(of: try await shownTable(in: document))
     let enclosing = Enclosing()
     scrolled.nextResponder = enclosing
 
-    let (began, changed, ended): (Int64, Int64, Int64) = (1, 2, 4)
-    let fingers = [
-        // Not moved yet.
-        try scrollEvent(across: 0, down: 0, phase: began),
-        try scrollEvent(across: 4, down: 30, phase: changed),
-        try scrollEvent(across: 60, down: 5, phase: changed),
-        try scrollEvent(across: 0, down: 0, phase: ended),
-        try scrollEvent(across: 60, down: 5, momentum: changed),
-    ]
-    let momentum = [
-        try scrollEvent(across: 30, down: 4, momentum: changed),
-        try scrollEvent(across: 5, down: 60, momentum: changed),
-    ]
-    let events = startsSideways ? momentum : fingers
-    for event in events {
-        scrolled.scrollWheel(with: event)
+    for sample in swipe.samples {
+        scrolled.scrollWheel(with: try scrollEvent(
+            across: sample.across, down: sample.down, phase: sample.phase, momentum: sample.momentum
+        ))
     }
+    #expect(enclosing.received == swipe.passedOn)
 
-    #expect(enclosing.received == (startsSideways ? 0 : events.count))
-    #expect(startsSideways || scrolled.contentView.bounds.minX == 0)
-}
-
-/// Only the columns in sight are drawn again, which must come out as they do when all are.
-@MainActor
-@Test func aSidewaysPartOfATableIsDrawnAsItIsWithTheWholeOfIt() throws {
-    let cells = (1...8).map { "column \($0)" }.joined(separator: " | ")
-    let source = "| \(cells) |\n" + String(repeating: "|---", count: 8) + "|\n| \(cells) |"
-    guard case .table(let content) = try #require(MarkdownParser.parse(source).blocks.first).kind else {
-        Issue.record("not a table")
-        return
-    }
-    let layout = TableLayout(content: content, style: Theme(DocumentStyle(design: .editorial)).table)
-    let view = TableView(layout: layout)
-    view.frame = CGRect(origin: .zero, size: layout.measure(fitting: 900).size)
-
-    func drawing(of rect: CGRect) throws -> NSBitmapImageRep {
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: rect))
-        view.cacheDisplay(in: rect, to: bitmap)
-        return bitmap
-    }
-    let whole = try drawing(of: view.bounds)
-    let scale = whole.pixelsWide / Int(view.bounds.width)
-    for left in [0, (view.bounds.width / 2).rounded(), view.bounds.width - 90] {
-        let part = try drawing(of: CGRect(x: left, y: 0, width: 90, height: view.bounds.height))
-        let differing = (0..<part.pixelsWide).filter { x in
-            (0..<part.pixelsHigh).contains { y in part.colorAt(x: x, y: y) != whole.colorAt(x: Int(left) * scale + x, y: y) }
-        }
-        #expect(differing == [], "from \(left)")
+    if swipe.scrollsTable {
+        // AppKit moves it in its own time, and can drop what a scroll view just made is given.
+        let further = try scrollEvent(across: 60, down: 0, phase: changed)
+        #expect(await waitUntil {
+            scrolled.scrollWheel(with: further)
+            return scrolled.contentView.bounds.minX > 0
+        })
+    } else {
+        #expect(scrolled.contentView.bounds.minX == 0)
     }
 }

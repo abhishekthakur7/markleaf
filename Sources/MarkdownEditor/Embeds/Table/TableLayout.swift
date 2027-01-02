@@ -32,8 +32,6 @@ final class TableLayout {
     private let naturalWidths: [CGFloat]
     /// What they take with every word whole and none too narrow to read.
     private let leastWidths: [CGFloat]
-    /// A few characters. Text in a narrower column goes down it a letter or two at a time.
-    private let readableWidth: CGFloat
     private var cached: (width: CGFloat, measurement: Measurement)?
 
     init(content: TableContent, style: TableStyle) {
@@ -57,8 +55,8 @@ final class TableLayout {
         self.rows = rows
         let unwrappedSizes = rows.map { $0.map { $0.size() } }
         self.unwrappedSizes = unwrappedSizes
+        // A few characters. Text in a narrower column goes down it a letter or two at a time.
         let readableWidth = 2.5 * style.cell.font.pointSize
-        self.readableWidth = readableWidth
         // Longer text wraps, so that one column does not take the room of all others. So does a longer word,
         // which is then read without scrolling from one end of it to the other.
         let widestColumn = 20 * style.cell.font.pointSize
@@ -78,12 +76,11 @@ final class TableLayout {
         return cell.string.split(separator: " ").map { ($0 as NSString).size(withAttributes: attributes).width }.max() ?? 0
     }
 
-    /// The gaps give way before a column gets too narrow to read, down to a third of what they are, or less
+    /// The gaps give way before the table gets wider than `width`, down to a third of what they are, or less
     /// where even that would take half the width.
     private func gap(fitting width: CGFloat) -> CGFloat {
-        let count = naturalWidths.count
-        let readable = naturalWidths.reduce(0) { $0 + min($1, readableWidth) }
-        let spare = (width - readable) / CGFloat(max(count - 1, 1))
+        let count = leastWidths.count
+        let spare = (width - leastWidths.reduce(0, +)) / CGFloat(max(count - 1, 1))
         return max(min(spare, style.columnGap), min(style.columnGap / 3, width / CGFloat(2 * count)))
     }
 
@@ -140,10 +137,12 @@ final class TableLayout {
             }.max() ?? 0
             return style.rowHeight(ofContent: tallest, row: row - 1, of: rows.count - 1)
         }
+        // Gaps that gave way to just fit can add up to a rounding error more than the width.
+        let least = leastWidths.reduce(0, +) + gap * CGFloat(leastWidths.count - 1)
         let measurement = Measurement(
             columnWidths: columnWidths, gap: gap, rowHeights: rowHeights,
             rowBottoms: rowHeights.reduce(into: []) { $0.append(($0.last ?? 0) + $1) },
-            width: max(width, leastWidths.reduce(0, +) + gap * CGFloat(leastWidths.count - 1))
+            width: least - width > 0.001 ? least : width
         )
         cached = (width, measurement)
         return measurement
