@@ -6,7 +6,9 @@
 /// indentation or a `>`.
 struct BlockContainers {
     private enum Container {
-        case quote
+        /// A run of quotes, each directly in the one before. Counting them keeps the cost of entering
+        /// one the same at any depth.
+        case quotes(Int)
         /// `width` is how many columns the item's marker and indentation take up.
         case item(firstLine: Int, width: Int, isTight: Bool)
     }
@@ -44,7 +46,9 @@ struct BlockContainers {
     }
 
     var quoteDepth: Int {
-        containers.count { if case .quote = $0 { true } else { false } }
+        containers.reduce(0) { depth, container in
+            if case .quotes(let count) = container { depth + count } else { depth }
+        }
     }
 
     var listLevel: Int {
@@ -58,8 +62,8 @@ struct BlockContainers {
         var quoteLevels: [Int] = []
         for container in containers {
             switch container {
-            case .quote:
-                if level > 0 { quoteLevels.append(level) }
+            case .quotes(let count):
+                if level > 0 { quoteLevels += repeatElement(level, count: count) }
             case .item(_, _, let isTight):
                 level += 1
                 isInnermostTight = isTight
@@ -70,7 +74,11 @@ struct BlockContainers {
 
     func enteringQuote() -> BlockContainers {
         var inner = self
-        inner.containers.append(.quote)
+        if case .quotes(let count) = containers.last {
+            inner.containers[containers.count - 1] = .quotes(count + 1)
+        } else {
+            inner.containers.append(.quotes(1))
+        }
         return inner
     }
 
@@ -98,6 +106,20 @@ struct BlockContainers {
         return content
     }
 
+    /// Whether the parser takes `line` for the underline of a heading in these containers, which it
+    /// does not when the line goes on lazily or is indented like code.
+    func underlinesHeading(_ line: Int) -> Bool {
+        let (cursor, _, matchesAll) = match(line)
+        let (indentation, start) = cursor.blanksAhead
+        guard matchesAll, indentation <= 3, let mark = cursor.byte(at: start),
+              mark == UInt8(ascii: "=") || mark == UInt8(ascii: "-")
+        else { return false }
+        let end = lines.utf8Range(ofLine: line).upperBound
+        let marksEnd = start + lines.bytes.runLength(of: mark, from: start, to: end)
+        let blanksEnd = lines.bytes.runEnd(from: marksEnd, to: end, while: \.isBlank)
+        return blanksEnd == end || lines.bytes[blanksEnd].isLineEnd
+    }
+
     /// Whether one of the items begins on `line`.
     func opensItem(_ line: Int) -> Bool {
         containers.contains { if case .item(line, _, _) = $0 { true } else { false } }
@@ -107,20 +129,23 @@ struct BlockContainers {
         var cursor = LineCursor(bytes: lines.bytes, bounds: lines.utf8Range(ofLine: line))
         var content = LineContent()
         for container in containers {
-            let (indentation, next) = cursor.blanksAhead
             switch container {
-            case .quote:
-                guard indentation <= 3, cursor.byte(at: next) == UInt8(ascii: ">") else {
-                    return (cursor, content, false)
-                }
-                content.indentation.appendJoining(cursor.offset..<next)
-                let hasSpace = cursor.byte(at: next + 1) == UInt8(ascii: " ")
-                content.quoteMarkers.append(next..<(next + (hasSpace ? 2 : 1)))
-                cursor.advance(columns: indentation + 1)
-                if cursor.blanksAhead.columns > 0 {
-                    cursor.advance(columns: 1)
+            case .quotes(let count):
+                for _ in 0..<count {
+                    let (indentation, next) = cursor.blanksAhead
+                    guard indentation <= 3, cursor.byte(at: next) == UInt8(ascii: ">") else {
+                        return (cursor, content, false)
+                    }
+                    content.indentation.appendJoining(cursor.offset..<next)
+                    let hasSpace = cursor.byte(at: next + 1) == UInt8(ascii: " ")
+                    content.quoteMarkers.append(next..<(next + (hasSpace ? 2 : 1)))
+                    cursor.advance(columns: indentation + 1)
+                    if cursor.blanksAhead.columns > 0 {
+                        cursor.advance(columns: 1)
+                    }
                 }
             case .item(let firstLine, let width, _):
+                let (indentation, next) = cursor.blanksAhead
                 guard line == firstLine || indentation >= width else {
                     return (cursor, content, false)
                 }

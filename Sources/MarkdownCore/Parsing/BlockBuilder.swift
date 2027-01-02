@@ -7,6 +7,14 @@ private struct Item {
     var containers: BlockContainers
 }
 
+/// What is left to do in walking a top-level node. Containers can nest as deep as a line is long,
+/// which is too deep to walk by recursion.
+private enum Step {
+    case visit(SyntaxNode, BlockContainers)
+    case enter(item: SyntaxNode, ListMarker.Kind, isTight: Bool, BlockContainers)
+    case leaveItem
+}
+
 /// Assembles the blocks of a document from its top-level nodes, taken one at a time.
 struct BlockBuilder {
     private let lines: LineIndex
@@ -29,32 +37,50 @@ struct BlockBuilder {
     var linkDefinitions: [NSRange]? { definitionScan.definitions() }
 
     mutating func visitTopLevel(_ node: SyntaxNode) {
-        let lineRange = extents.lineRange(of: node)
+        let containers = BlockContainers(lines: lines)
+        let lineRange = extents.lineRange(of: node, in: containers)
         // The parser read the header of a table split off a paragraph as more of that paragraph,
         // and could read it as something else afresh, as with `2. a | b`.
         topLevelLine = lineRange?.lowerBound == splitTableLine ? nil : lineRange?.lowerBound
         splitTableLine = node.isSplitFromTable ? lineRange.map { $0.upperBound + 1 } : nil
-        visit(node, in: BlockContainers(lines: lines))
+        var steps = [Step.visit(node, containers)]
+        while let step = steps.popLast() {
+            take(step, then: &steps)
+        }
     }
 
-    private mutating func visit(_ node: SyntaxNode, in containers: BlockContainers) {
+    /// `steps` is a stack, so what `step` leads to goes on it last first.
+    private mutating func take(_ step: Step, then steps: inout [Step]) {
+        switch step {
+        case .visit(let node, let containers):
+            visit(node, in: containers, then: &steps)
+        case .enter(let item, let kind, let isTight, let containers):
+            guard let (inner, marker) = containers.entering(item: item, isTight: isTight) else { return }
+            pendingItems.append(Item(marker: marker, kind: kind, containers: inner))
+            steps.append(.leaveItem)
+            steps += item.childrenBackwards.map { .visit($0, inner) }
+        case .leaveItem:
+            appendPendingItems(before: .max)
+        }
+    }
+
+    private mutating func visit(_ node: SyntaxNode, in containers: BlockContainers, then steps: inout [Step]) {
         switch node.kind {
         case .quote:
             let inner = containers.enteringQuote()
-            for child in node.children {
-                visit(child, in: inner)
-            }
+            steps += node.childrenBackwards.map { .visit($0, inner) }
         case .list:
-            for (index, item) in node.children.enumerated() {
-                visit(item, as: node.isBulletList ? .bullet : .number(node.firstNumber + index), of: node, in: containers)
+            steps += node.children.enumerated().reversed().map { index, item in
+                let kind: ListMarker.Kind = node.isBulletList ? .bullet : .number(node.firstNumber + index)
+                return .enter(item: item, kind, isTight: node.isTightList, containers)
             }
         case .heading:
-            guard let lineRange = extents.lineRange(of: node) else { return }
+            guard let lineRange = extents.lineRange(of: node, in: containers) else { return }
             append(reader.headingLeaf(node, on: lineRange, in: containers), for: node, in: containers)
         case .paragraph:
             append(reader.paragraphLeaf(node, in: containers), for: node, in: containers)
         case .codeBlock:
-            guard let lineRange = extents.lineRange(of: node) else { return }
+            guard let lineRange = extents.lineRange(of: node, in: containers) else { return }
             append(reader.codeLeaf(node, on: lineRange, in: containers), for: node, in: containers)
         case .table:
             append(Leaf(kind: .table(reader.tableContent(of: node))), for: node, in: containers)
@@ -63,27 +89,15 @@ struct BlockBuilder {
         case .htmlBlock:
             append(Leaf(kind: .html), for: node, in: containers)
         default:
-            for child in node.children {
-                visit(child, in: containers)
-            }
+            steps += node.childrenBackwards.map { .visit($0, containers) }
         }
-    }
-
-    private mutating func visit(
-        _ item: SyntaxNode, as kind: ListMarker.Kind, of list: SyntaxNode, in containers: BlockContainers
-    ) {
-        guard let (inner, marker) = containers.entering(item: item, isTight: list.isTightList) else { return }
-        pendingItems.append(Item(marker: marker, kind: kind, containers: inner))
-        for child in item.children {
-            visit(child, in: inner)
-        }
-        appendPendingItems(before: .max)
     }
 
     private mutating func append(_ leaf: Leaf, for node: SyntaxNode, in containers: BlockContainers) {
-        guard let lineRange = extents.lineRange(of: node) else { return }
-        appendPendingItems(before: lineRange.lowerBound)
-        append(leaf, on: lineRange, in: containers)
+        guard let lineRange = extents.lineRange(of: node, in: containers) else { return }
+        let blockLines = (leaf.firstLine ?? lineRange.lowerBound)...lineRange.upperBound
+        appendPendingItems(before: blockLines.lowerBound)
+        append(leaf, on: blockLines, in: containers)
         definitionScan.account(for: node, on: lineRange)
     }
 

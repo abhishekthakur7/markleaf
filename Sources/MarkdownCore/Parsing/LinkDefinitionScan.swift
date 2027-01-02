@@ -141,10 +141,12 @@ struct LinkDefinitionScan {
 
     /// A paragraph that starts with link definitions keeps their lines but reports its text as if
     /// they were not there, which shows as text that ends before the paragraph does or that has no
-    /// position at all. Other things misplace text too, so the paragraph also has to open with `[`.
+    /// position at all. Other things misplace text too, so the paragraph also has to open with `[`,
+    /// or the `^[` of a definition of attributes.
     private func beginsWithDefinitions(_ paragraph: SyntaxNode, firstLine: Int) -> Bool {
         guard let range = paragraph.range,
-              firstByteAfterMarkers(inLine: firstLine) == UInt8(ascii: "[")
+              let opening = firstByteAfterMarkers(inLine: firstLine),
+              opening == UInt8(ascii: "[") || opening == UInt8(ascii: "^")
         else { return false }
         var lastLine: Int?
         for child in paragraph.children where child.kind != .softBreak && child.kind != .lineBreak {

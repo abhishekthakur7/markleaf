@@ -77,6 +77,13 @@ private func visibleText(_ source: String) -> String {
     ("5 \\* 3, snake\\_case, \\\\*x*", "5 * 3, snake_case, \\x"),
     ("`a\\*` <i t='\\*'> <http://x.y/\\*> \\.", "a\\* <i t='\\*'> http://x.y/\\* ."),
     ("[a]: /b\\_c\nd\\.", "[a]: /b\\_c\nd."),
+    ("**Note:*", "*Note:"),
+    ("*required**", "required*"),
+    ("*f(x, **kw)*", "*f(x, *kw)"),
+    ("***y* z*", "*y z"),
+    ("**~`4ms`**", "~4ms"),
+    ("x *\\\na* y", "x \na y"),
+    ("a [![](badge.svg)](https://x) b [](/c&amp;d) e", "a  b  e"),
 ])
 func hidesOnlySyntax(source: String, visible: String) {
     #expect(visibleText(source) == visible)
@@ -103,6 +110,9 @@ func classifiesBlocks(source: String, kinds: [BlockKind]) {
     ("    code\n\n\n\ntext", ["    code\n", "text"]),
     ("```\ncode\n\n", ["```\ncode\n\n"]),
     ("- ```\n  code\n\n\ntext", ["- ```\n  code\n\n\n", "text"]),
+    ("Title\n    ===\n---", ["Title\n    ===\n---"]),
+    ("> Title\n===\n> ---", ["> Title\n===\n> ---"]),
+    ("[a]: /u\n![x](y.png)", ["![x](y.png)"]),
 ])
 func coversTheLinesOfEachBlock(source: String, blocks: [String]) {
     #expect(MarkdownParser.parse(source).blocks.map { substring(source, $0.range) } == blocks)
@@ -137,6 +147,12 @@ func keepsAParagraphAboveATableAsItIsOnItsOwn(above: String, table: String) thro
     #expect(blocks[0] == MarkdownParser.parse(above).blocks.first)
     #expect(blocks[1].kind == .table(TableContent(header: ["a"], rows: [["1"]], alignments: [.leading])))
     #expect(blocks[1].range == NSRange(location: above.utf16.count, length: table.utf16.count))
+}
+
+/// Tests run on threads with stacks as small as those of the parse in the background.
+@Test func parsesQuotesNestedAsDeepAsALineIsLong() {
+    let blocks = MarkdownParser.parse(String(repeating: ">", count: 100_000) + "a").blocks
+    #expect(blocks.map(\.quoteDepth) == [100_000])
 }
 
 @Test(arguments: [

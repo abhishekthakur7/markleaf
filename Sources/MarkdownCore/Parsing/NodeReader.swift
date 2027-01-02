@@ -7,6 +7,8 @@ struct Leaf {
     var spans: [(range: Range<Int>, style: InlineSpan.Style)] = []
     var isEmphasised = false
     var title: Range<Int>?
+    /// Where the block starts when that is past the first line of its node.
+    var firstLine: Int?
 }
 
 /// Reads what a leaf block holds off its node and the source.
@@ -24,7 +26,7 @@ struct NodeReader {
     func headingLeaf(_ heading: SyntaxNode, on lineRange: ClosedRange<Int>, in containers: BlockContainers) -> Leaf {
         var leaf = Leaf(kind: .heading(level: heading.headingLevel))
         if let positions = inlinePositions(in: heading, in: containers) {
-            if let outer = extents.utf8Range(of: heading), let inner = contentRange(of: heading, positions),
+            if let outer = extents.utf8Range(of: heading, in: containers), let inner = contentRange(of: heading, positions),
                outer.contains(inner) {
                 // Lines before the title's own hold link definitions, which stay visible.
                 if lines.line(containingUTF8: outer.lowerBound) == lines.line(containingUTF8: inner.lowerBound) {
@@ -39,20 +41,24 @@ struct NodeReader {
     }
 
     func paragraphLeaf(_ paragraph: SyntaxNode, in containers: BlockContainers) -> Leaf {
+        let positions = inlinePositions(in: paragraph, in: containers)
         if let image = paragraph.onlyChild, image.kind == .image, case let source = image.destination, !source.isEmpty {
             let kind: MediaReference.Kind = Self.videoExtensions.contains(pathExtension(of: source)) ? .video : .image
-            return Leaf(kind: .media(MediaReference(kind: kind, source: source, alternativeText: alternativeText(of: image))))
+            var leaf = Leaf(kind: .media(MediaReference(kind: kind, source: source, alternativeText: alternativeText(of: image))))
+            // Link definitions above the image are not part of it.
+            leaf.firstLine = positions.map { lines.line(containingUTF8: $0.textStart) }
+            return leaf
         }
         var leaf = Leaf(kind: .paragraph)
         leaf.isEmphasised = paragraph.onlyChild?.kind == .emphasis
-        if let positions = inlinePositions(in: paragraph, in: containers) {
+        if let positions {
             readInlines(of: paragraph, positions, into: &leaf)
         }
         return leaf
     }
 
     private func inlinePositions(in block: SyntaxNode, in containers: BlockContainers) -> InlinePositions? {
-        extents.lineRange(of: block).flatMap {
+        extents.lineRange(of: block, in: containers).flatMap {
             InlinePositions(of: block, lines: lines, blockLines: $0, containers: containers)
         }
     }
@@ -61,7 +67,7 @@ struct NodeReader {
         var firstContentLine = lineRange.lowerBound
         var lastContentLine = lineRange.upperBound
         var hidden: [Range<Int>] = []
-        if code.isFenced, let start = extents.utf8Range(of: code)?.lowerBound {
+        if code.isFenced, let start = extents.utf8Range(of: code, in: containers)?.lowerBound {
             let openingLine = lines.utf8Range(ofLine: lineRange.lowerBound)
             // A list marker in front of the fence stays visible.
             hidden.append(containers.opensItem(lineRange.lowerBound) ? start..<openingLine.upperBound : openingLine)
@@ -176,9 +182,17 @@ struct NodeReader {
     private func addDelimited(
         _ node: SyntaxNode, style: InlineSpan.Style, _ positions: InlinePositions, to leaf: inout Leaf
     ) {
-        guard let outer = positions.range(of: node), let inner = contentRange(of: node, positions),
-              outer.contains(inner)
-        else { return }
+        guard let reported = positions.range(of: node) else { return }
+        // A link or image with no text has nothing to show.
+        guard node.hasChildren else {
+            leaf.hidden.append(reported)
+            return
+        }
+        guard let inner = contentRange(of: node, positions) else { return }
+        // cmark gives emphasis all of the runs of marks it opens and closes with, though it may use
+        // only the marks next to its content and leave the others as text.
+        let outer = node.kind.markCount.map { (inner.lowerBound - $0)..<(inner.upperBound + $0) } ?? reported
+        guard reported.contains(outer), outer.contains(inner) else { return }
         leaf.hidden.append(outer.lowerBound..<inner.lowerBound)
         leaf.hidden.append(inner.upperBound..<outer.upperBound)
         leaf.spans.append((inner, style))
@@ -243,11 +257,42 @@ struct NodeReader {
     // MARK: Positions
 
     private func contentRange(of node: SyntaxNode, _ positions: InlinePositions) -> Range<Int>? {
-        guard let first = node.children.firstNonNil(positions.range(of:)),
-              let last = node.childrenBackwards.firstNonNil(positions.range(of:)),
-              first.lowerBound <= last.upperBound
+        guard let start = contentEdge(of: node, { $0.children }, \.lowerBound, outward: -1, positions),
+              let end = contentEdge(of: node, { $0.childrenBackwards }, \.upperBound, outward: 1, positions),
+              start <= end
         else { return nil }
-        return first.lowerBound..<last.upperBound
+        return start..<end
+    }
+
+    /// Where the content of `node` starts or ends. Emphasis at that edge reaches only as far as its
+    /// own marks go beyond its content, whatever cmark says. The strikethrough extension gives a
+    /// lone `~` no position, so text without one is counted by its length.
+    private func contentEdge<Children: Sequence<SyntaxNode>>(
+        of node: SyntaxNode,
+        _ children: (SyntaxNode) -> Children,
+        _ bound: KeyPath<Range<Int>, Int>,
+        outward: Int,
+        _ positions: InlinePositions
+    ) -> Int? {
+        var container = node
+        var beyond = 0
+        while true {
+            let first = children(container).firstNonNil { child -> (node: SyntaxNode, range: Range<Int>)? in
+                if let range = positions.range(of: child) { return (child, range) }
+                // A hard break has no position either, but the backslash that makes one at the start
+                // of emphasis does.
+                if child.kind == .lineBreak, outward < 0, let start = positions.range(of: container)?.lowerBound,
+                   let backslash = positions.breakingBackslashes.first(where: { $0 >= start }) {
+                    return (child, backslash..<(backslash + 1))
+                }
+                if child.kind == .text { beyond += child.literal.utf8.count }
+                return nil
+            }
+            guard let first else { return nil }
+            guard let count = first.node.kind.markCount else { return first.range[keyPath: bound] + outward * beyond }
+            beyond += count
+            container = first.node
+        }
     }
 
     private func pathExtension(of source: String) -> String {
@@ -264,6 +309,17 @@ private extension Sequence {
             if let result = transform(element) { return result }
         }
         return nil
+    }
+}
+
+private extension SyntaxNode.Kind {
+    /// How many marks emphasis takes on each side.
+    var markCount: Int? {
+        switch self {
+        case .emphasis: 1
+        case .strong: 2
+        default: nil
+        }
     }
 }
 

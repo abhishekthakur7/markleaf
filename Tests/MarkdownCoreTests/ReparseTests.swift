@@ -112,6 +112,11 @@ private func replacing(_ target: String, with replacement: String, in source: St
     ("editing a definition", article, replacing("example.com", with: "example.org")),
     ("a definition directly above text", sample, replacing("first", with: "[a]: /a\nfirst [a]", in: sample)),
     ("removing a definition inside a task", "[q]\n\na\n\nb\n\n- [ ] [q]: /q\n", "[q]\n\na\n\nb\n\n- [ ] [q] /q\n"),
+    (
+        "a definition below one of attributes",
+        "^[a]: x\n[r]: /u\ntext\n\none\n\ntwo\n\nthree\n\n[r]\n",
+        "^[a]: x\n[r]: /u\ntext\n\none\n\ntwo\n\nthree\n\n[r] x\n"
+    ),
     ("a definition inside a quote", article, replacing("> quoted", with: "> [q]: /q\n> quoted [q]")),
     (
         "a definition kept inside a paragraph by the line after it",

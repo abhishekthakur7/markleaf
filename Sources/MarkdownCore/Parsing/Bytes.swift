@@ -44,10 +44,6 @@ extension [UInt8] {
         runEnd(from: start, to: end) { $0 == byte } - start
     }
 
-    func indexAfterQuoteMarkers(in bounds: Range<Int>) -> Int {
-        runEnd(from: bounds.lowerBound, to: bounds.upperBound) { $0.isBlank || $0 == UInt8(ascii: ">") }
-    }
-
     /// The `[ ]` or `[x]` of a task, if there is one at `start`.
     ///
     /// The parser misses checkboxes behind a quote marker or another list marker, and takes one for
