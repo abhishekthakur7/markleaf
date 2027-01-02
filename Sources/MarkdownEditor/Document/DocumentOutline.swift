@@ -39,9 +39,14 @@ public final class DocumentOutline {
     @ObservationIgnored private var chosen: (id: Item.ID, top: Int)?
     @ObservationIgnored private var notice: Task<Void, Never>?
 
-    /// Where the heading is in the text as it is now, even when no reparse has caught up with it.
-    func location(of id: Item.ID) -> Int? {
-        headings.indices.contains(id) ? currentLocation(of: headings[id]) : nil
+    /// The heading that `item` stands for, which may have been read before others came or went, and
+    /// where it is in the text as it is now, even when no reparse has caught up with that.
+    func find(_ item: Item) -> (id: Item.ID, location: Int)? {
+        let namesakes = headings.filter { $0.level == item.level && $0.title == item.title }
+        let heading = namesakes.min { abs($0.location - item.location) < abs($1.location - item.location) }
+            // It may have been reworded.
+            ?? headings.first { $0.location == item.location }
+        return heading.map { ($0.id, currentLocation(of: $0)) }
     }
 
     // MARK: Changes

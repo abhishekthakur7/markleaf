@@ -4,12 +4,14 @@ import SwiftUI
 /// The document on its page, which runs to the edges of the window under whatever lies over it.
 struct DocumentPage: View {
     let model: AppModel
+    /// How much at the bottom of the page something lies over, for the text to be scrolled clear of.
+    var coveredBottom: CGFloat = 0
 
     private var session: DocumentSession { model.workspace.front }
 
     var body: some View {
         let colors = PageColors(model.settings.style.palette)
-        DocumentHost(controller: session.documentController)
+        DocumentHost(controller: session.documentController, coveredBottom: coveredBottom)
             .ignoresSafeArea()
             .overlay {
                 // Without a text there is an empty text view, whose scroll bar would show.

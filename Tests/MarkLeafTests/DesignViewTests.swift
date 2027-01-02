@@ -52,6 +52,72 @@ struct DesignViewTests {
         #expect(table.selectedRow == marked)
     }
 
+    /// Three tabs with room for all of them, with no room for the front one beside the menu of the
+    /// others, and one tab with no room for it alone.
+    @Test(arguments: [
+        (count: 3, room: 500.0, shown: 0..<3, widths: [100.0, 100, 100]),
+        (3, 150, 2..<3, [90]),
+        (1, 100, 0..<1, [80]),
+    ])
+    func theEditorialTabRowNeverTakesMoreThanItsRoom(
+        _ row: (count: Int, room: Double, shown: Range<Int>, widths: [Double])
+    ) {
+        let (gap, menu) = (20.0, 40.0)
+        let fit = EditorialTabRow(
+            labels: Array(repeating: 100, count: row.count), gap: gap, menu: menu, front: row.count - 1, first: 0,
+            room: row.room
+        )
+        #expect(fit.shown == row.shown)
+        #expect(fit.widths == row.widths.map { CGFloat($0) })
+        let tabs = fit.widths.reduce(0) { $0 + $1 + gap }
+        #expect(fit.ends + tabs + (fit.shown.count < row.count ? menu + fit.ends : 0) <= row.room)
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func everyEditorialTabHasANameAndSameNamedFilesAreToldApart() async throws {
+        let desk = try Desk()
+        let folder = String(repeating: "long folder ", count: 10)
+        let first = try desk.file("a/\(folder)/README.md", "# A\n")
+        let second = try desk.file("b/\(folder)/README.md", "# B\n")
+        func tabs() -> [EditorialTab.Item] {
+            desk.workspace.tabs.map { EditorialTab.Item($0, in: desk.workspace, face: .system(.serif)) }
+        }
+        // A tab with no document, as one whose document was emptied.
+        #expect(tabs().map(\.name) == [desk.workspace.front.title])
+
+        await desk.workspace.open([first])
+        await desk.workspace.preview(second)
+        let both = tabs()
+        #expect(Set(both.map(\.toolTip)).count == 2)
+        #expect(both.map(\.menuDetail) == [folder, "Preview · \(folder)"])
+        #expect(both.allSatisfy { $0.width <= EditorialTab.widest })
+    }
+
+    @Test func theDocumentEndsAboveWhatCoversTheBottomOfThePage() throws {
+        let desk = try Desk()
+        let controller = desk.session.documentController
+        let host = NSHostingView(
+            rootView: DocumentHost(controller: controller, coveredBottom: 150).frame(width: 600, height: 400)
+        )
+        host.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.contentView = host
+        for _ in 0..<3 {
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        #expect(controller.view.convert(controller.view.bounds, to: nil) == NSRect(x: 0, y: 150, width: 600, height: 250))
+    }
+
+    @Test func theTypeControlsOfOneDesignAreNotAskedForInTheNext() {
+        _ = NSApplication.shared
+        let model = AppModel(settings: AppSettings(store: nil))
+        model.showsTypeControls = true
+        model.settings.design = .editorial
+        #expect(!model.showsTypeControls)
+    }
+
     @Test(arguments: [FontFace.family("Optima"), nil])
     func aPairingPreviewsTheHeadingItGivesTheDocument(headingFace: FontFace?) {
         let pairing = FontPairing(name: "", heading: headingFace, body: .system(.serif))

@@ -8,6 +8,7 @@ struct EditorialTab: View {
     struct Item: Identifiable {
         let session: DocumentSession
         let name: String
+        let toolTip: String
         /// The folder of a file that has another's name.
         let qualifier: String?
         let isPreview: Bool
@@ -15,10 +16,16 @@ struct EditorialTab: View {
         let isEdited: Bool
         let nameFont: NSFont
         let qualifierFont: NSFont
-        let nameWidth: CGFloat
-        /// Without the `gap` that follows the tab.
-        let width: CGFloat
+        /// What of the folder stays however long the name is.
+        let leastQualifierWidth: CGFloat
+        /// Without the `gap` that follows the tab. The name and the folder are cut short to fit it.
+        var width: CGFloat
         var id: ObjectIdentifier { ObjectIdentifier(session) }
+        /// Under the name in the menu, which has neither the folder beside it nor italics.
+        var menuDetail: String? {
+            let parts = [isPreview ? "Preview" : nil, qualifier].compactMap(\.self)
+            return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        }
 
         @MainActor
         init(_ session: DocumentSession, in workspace: Workspace, face: FontFace) {
@@ -26,18 +33,22 @@ struct EditorialTab: View {
                 ceil((text as NSString).size(withAttributes: [.font: font]).width) + 1
             }
             self.session = session
-            name = session.name ?? ""
+            name = session.name ?? session.title
             qualifier = workspace.folderName(of: session)
             isPreview = workspace.isPreview(session)
+            let path = ((session.targetURL?.path ?? name) as NSString).abbreviatingWithTildeInPath
+            toolTip = Workspace.toolTip(path, isPreview: isPreview)
             isFront = workspace.front === session
             isEdited = session.hasUnsavedChanges
             let plain = face.font(ofSize: EditorialTab.textSize)
             nameFont = isPreview ? plain.adding(.italic) : plain
-            let qualifierFont = face.font(ofSize: 11)
+            let qualifierFont = face.font(ofSize: 11).smallCaps
             self.qualifierFont = qualifierFont
-            nameWidth = min(measure(name, in: nameFont), EditorialTab.widestName)
-            let qualifierWidth = qualifier.map { measure($0, in: qualifierFont) + EditorialTab.qualifierGap } ?? 0
-            width = nameWidth + qualifierWidth + (isEdited ? EditorialTab.dotSize + EditorialTab.dotGap : 0)
+            let folderWidth = qualifier.map { measure($0, in: qualifierFont) } ?? 0
+            leastQualifierWidth = min(folderWidth, EditorialTab.leastQualifier)
+            let qualifierWidth = qualifier == nil ? 0 : folderWidth + EditorialTab.qualifierGap
+            let dotWidth = isEdited ? EditorialTab.dotSize + EditorialTab.dotGap : 0
+            width = min(measure(name, in: nameFont) + qualifierWidth + dotWidth, EditorialTab.widest)
         }
     }
 
@@ -53,10 +64,11 @@ struct EditorialTab: View {
 
     static let gap: CGFloat = 29
     static let textSize: CGFloat = 13.5
-    private static let widestName: CGFloat = 230
+    static let widest: CGFloat = 230
     private static let dotSize: CGFloat = 6
     private static let dotGap: CGFloat = 6
     private static let qualifierGap: CGFloat = 6
+    private static let leastQualifier: CGFloat = 48
 
     private var isMarked: Bool { tab.isFront && !isAlone }
 
@@ -70,11 +82,11 @@ struct EditorialTab: View {
                 workspace.press(tab.session)
             } label: {
                 label
-                    .frame(height: 28)
+                    .frame(width: tab.width, height: 28)
                     .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .help(Workspace.toolTip(tab.name, isPreview: tab.isPreview))
+            .help(tab.toolTip)
             .accessibilityLabel([tab.name, tab.qualifier].compactMap(\.self).joined(separator: ", "))
             .accessibilityValue(
                 [tab.isPreview ? "preview" : nil, tab.isEdited ? "edited" : nil].compactMap(\.self).joined(separator: ", ")
@@ -105,7 +117,7 @@ struct EditorialTab: View {
                 .foregroundStyle(ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(width: tab.nameWidth)
+                .layoutPriority(1)
                 .overlay(alignment: .bottom) {
                     if isMarked {
                         Underline()
@@ -116,9 +128,11 @@ struct EditorialTab: View {
                 }
             if let qualifier = tab.qualifier {
                 Text(qualifier)
-                    .font(Font(tab.qualifierFont).smallCaps())
+                    .font(Font(tab.qualifierFont))
                     .foregroundStyle(colors.secondary)
                     .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(minWidth: tab.leastQualifierWidth)
                     .padding(.leading, Self.qualifierGap)
             }
         }
@@ -147,6 +161,16 @@ struct EditorialTab: View {
             }
         }
         .frame(width: Self.gap, height: 28)
+    }
+}
+
+private extension NSFont {
+    /// With small capitals for lower case. Set as a feature of the font, so that measuring counts it.
+    var smallCaps: NSFont {
+        let feature: [NSFontDescriptor.FeatureKey: Int] = [
+            .typeIdentifier: kLowerCaseType, .selectorIdentifier: kLowerCaseSmallCapsSelector,
+        ]
+        return NSFont(descriptor: fontDescriptor.addingAttributes([.featureSettings: [feature]]), size: pointSize) ?? self
     }
 }
 

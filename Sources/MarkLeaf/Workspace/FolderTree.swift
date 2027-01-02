@@ -28,6 +28,8 @@ final class FolderTree {
         let depth: Int
         /// Always false for a file.
         let isExpanded: Bool
+        /// Why an unfolded folder could not be listed. Nil for one that could, empty or not.
+        var problem: String? = nil
         var id: URL { entry.url }
     }
 
@@ -46,6 +48,9 @@ final class FolderTree {
     /// What the list shows from top to bottom: the folder's entries, each unfolded folder followed by
     /// its own. Folders come before files, and each group is in the Finder's order of names.
     private(set) var rows: [Row] = []
+
+    /// Why the open folder itself could not be listed, or nil if it could.
+    private(set) var problem: String?
 
     func toggle(_ folder: Entry) {
         guard folder.isFolder else { return }
@@ -132,7 +137,8 @@ final class FolderTree {
         func show(_ folder: URL, depth: Int) {
             for entry in listing(of: folder).entries {
                 let isExpanded = expanded.contains(entry.url)
-                shown.append(Row(entry: entry, depth: depth, isExpanded: isExpanded))
+                let problem = isExpanded ? listing(of: entry.url).problem : nil
+                shown.append(Row(entry: entry, depth: depth, isExpanded: isExpanded, problem: problem))
                 if isExpanded {
                     show(entry.url, depth: depth + 1)
                 }
@@ -141,6 +147,10 @@ final class FolderTree {
         show(root, depth: 0)
         if shown != rows {
             rows = shown
+        }
+        let rootProblem = listing(of: root).problem
+        if rootProblem != problem {
+            problem = rootProblem
         }
     }
 }

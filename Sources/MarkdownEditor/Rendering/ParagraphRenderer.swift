@@ -27,8 +27,9 @@ struct ParagraphRenderer {
     }
 
     let theme: Theme
-    /// How far the column of text is from the sides of the page.
-    let outset: CGFloat
+    let fit: PageFit
+
+    private var outset: CGFloat { fit.outset }
 
     func render(_ request: Request) -> StyledParagraph {
         let output = NSMutableAttributedString(string: request.text)
@@ -70,7 +71,7 @@ struct ParagraphRenderer {
         output.setAttributes(theme.body.attributes, range: whole)
 
         var decoration = Decoration(outset: outset)
-        let quoteBars = request.place.quoteBars(in: theme, outset: outset)
+        let quoteBars = request.place.quoteBars(in: theme, fit: fit)
         let isQuoteMarker = !quoteBars.isEmpty && Self.isQuoteMarker(output.string)
         if Self.isBlank(output.string) || isQuoteMarker {
             let height = request.place.blankHeight(in: theme)
@@ -114,7 +115,7 @@ struct ParagraphRenderer {
         style.setLineHeight(of: paragraph)
         keepToColumn(paragraph)
 
-        let nesting = Nesting(of: block, in: theme, outset: outset)
+        let nesting = Nesting(of: block, in: theme, fit: fit)
         var decoration = decoration(of: request, in: nesting)
         paragraph.baseWritingDirection = decoration.isRightToLeft ? .rightToLeft : .leftToRight
         decoration.drop = style.drop
@@ -200,7 +201,7 @@ struct ParagraphRenderer {
     /// What goes around a line of any block because of the quotes and list items it is in.
     private func decoration(of request: Request, in nesting: Nesting) -> Decoration {
         var decoration = Decoration(indent: nesting.indent, spaceAbove: request.place.space(in: theme), outset: outset)
-        decoration.quoteBars = request.place.quoteBars(in: theme, outset: outset)
+        decoration.quoteBars = request.place.quoteBars(in: theme, fit: fit)
         // A picture's source, shown as text, is set from the left as code is.
         decoration.isRightToLeft = request.place.isRightToLeft
             && !(request.showsSyntax && request.place.block?.isSetAsCode == true)
@@ -315,7 +316,7 @@ struct ParagraphRenderer {
             let paragraph = NSMutableParagraphStyle()
             paragraph.paragraphSpacingBefore = request.place.space(in: theme)
             paragraph.alignment = .center
-            if let block = request.place.block, case let nesting = Nesting(of: block, in: theme, outset: outset), nesting.isNested {
+            if let block = request.place.block, case let nesting = Nesting(of: block, in: theme, fit: fit), nesting.isNested {
                 decoration = self.decoration(of: request, in: nesting)
                 decoration.hasNoText = true
                 paragraph.baseWritingDirection = decoration.isRightToLeft ? .rightToLeft : .leftToRight
@@ -335,7 +336,7 @@ struct ParagraphRenderer {
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = theme.ruleHeight
         paragraph.maximumLineHeight = theme.ruleHeight
-        var decoration = decoration(of: request, in: Nesting(of: block, in: theme, outset: outset))
+        var decoration = decoration(of: request, in: Nesting(of: block, in: theme, fit: fit))
         decoration.isRule = true
         decoration.hasNoText = true
         paragraph.paragraphSpacingBefore = decoration.spaceAbove

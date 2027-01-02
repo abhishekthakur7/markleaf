@@ -44,6 +44,11 @@ struct DocumentFile: Equatable, Sendable {
         return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
     }
 
+    /// Whether `text` is what was in the file when it was last read or written here.
+    func holds(_ text: String) -> Bool {
+        SHA256.hash(data: Data((byteOrderMark + text).utf8)) == digest
+    }
+
     /// None where the save is refused whatever the reader agreed to.
     var hazards: Hazards {
         guard let target = try? Self.followingLinks(from: url), refusal(toWrite: target) == nil else { return [] }

@@ -43,8 +43,9 @@ final class ImageCache {
 
     private var entries: [FileVersion: Entry] = [:]
     private var uses = 0
-    /// Decoding holds the whole image at full size for a moment, so only one runs at a time.
-    private let decoding = OneAtATime()
+    /// Decoding holds the whole image at full size for a moment, so only one runs at a time on each
+    /// volume. One that has stopped answering then holds up only what is on it.
+    private var decoding: [dev_t: OneAtATime] = [:]
 
     /// The image of the file as it was then, if it is still in memory.
     func cachedImage(of version: FileVersion) -> IOSurface? {
@@ -66,11 +67,17 @@ final class ImageCache {
     /// The image in the file, sharp at `width` pixels, decoded if none that is in memory is. `nil` when
     /// it cannot be decoded or the file changed while it was, and when the task was cancelled before
     /// its turn to decode came.
-    func image(at url: URL, sharpAt width: CGFloat) async -> Picture? {
-        await decoding.run {
+    func image(
+        at url: URL, sharpAt width: CGFloat,
+        openedBy open: @escaping @Sendable (URL) -> CGImageSource? = { ImageFile.source(at: $0) }
+    ) async -> Picture? {
+        let volume = await FileRead.value(of: url) { $0.fileStatus?.st_dev ?? 0 }
+        let queue = decoding[volume] ?? OneAtATime()
+        decoding[volume] = queue
+        return await queue.run {
             await picture(of: url, sharpAt: width) {
                 await Task.detached(priority: .userInitiated) {
-                    Self.decoded(url, sharpAt: width)
+                    open(url).flatMap { Self.decoded($0, sharpAt: width) }
                 }.value
             }
         }
@@ -115,8 +122,8 @@ final class ImageCache {
         }
     }
 
-    private nonisolated static func decoded(_ url: URL, sharpAt width: CGFloat) -> Decoded? {
-        guard let source = ImageFile.source(at: url), let natural = ImageFile.pixelSize(of: source) else { return nil }
+    private nonisolated static func decoded(_ source: CGImageSource, sharpAt width: CGFloat) -> Decoded? {
+        guard let natural = ImageFile.pixelSize(of: source) else { return nil }
         let size = decodingSize(of: natural, sharpAt: width)
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

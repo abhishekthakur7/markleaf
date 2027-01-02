@@ -26,15 +26,20 @@ struct TextEdit: Sendable {
     }
 }
 
+extension TextChange {
+    /// Where what was at `range` is once the change is made.
+    func newRange(of range: NSRange) -> NSRange {
+        let start = newLocation(of: range.location)
+        return NSRange(location: start, length: newLocation(of: range.upperBound) - start)
+    }
+}
+
 extension [TextEdit] {
     /// Where what the edits wrote is, once all of them are made in order.
     var writtenRanges: [NSRange] {
         reduce(into: []) { ranges, edit in
             let change = edit.change
-            ranges = ranges.map { range in
-                let start = change.newLocation(of: range.location)
-                return NSRange(location: start, length: change.newLocation(of: range.upperBound) - start)
-            }
+            ranges = ranges.map(change.newRange(of:))
             ranges.append(NSRange(location: edit.range.location, length: change.newLength))
         }
     }

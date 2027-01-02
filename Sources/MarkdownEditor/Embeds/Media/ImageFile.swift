@@ -103,6 +103,8 @@ enum ImageFile {
     private static func isCutShortJPEG(_ file: FileHandle) throws -> Bool {
         let endMarker: [UInt8] = [0xFF, 0xD9]
         let length = try file.seekToEnd()
+        // It can have been emptied since its start was read.
+        guard length >= 2 else { return true }
         // Nearly every whole file ends with the marker. Some have more after it, such as a short video.
         if try bytes(of: file, at: length - 2, count: 2) == endMarker { return false }
         var offset: UInt64 = 2

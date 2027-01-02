@@ -6,6 +6,7 @@ import SwiftUI
 /// moves to whichever is shown.
 struct DocumentHost: NSViewControllerRepresentable {
     let controller: DocumentViewController
+    let coveredBottom: CGFloat
 
     func makeNSViewController(context: Context) -> NSViewController {
         HostController(document: controller)
@@ -13,11 +14,17 @@ struct DocumentHost: NSViewControllerRepresentable {
 
     func updateNSViewController(_ host: NSViewController, context: Context) {
         (host as? HostController)?.show(controller)
+        (host as? HostController)?.coveredBottom = coveredBottom
     }
 }
 
 private final class HostController: NSViewController {
     private var document: DocumentViewController
+    /// The document ends above this. An inset of its scroll view would not do, as AppKit counts a
+    /// caret under one as in view and leaves it there.
+    var coveredBottom: CGFloat = 0 {
+        didSet { placeDocument() }
+    }
     /// A view taken out of a window loses the keyboard, and does not get it back by being put in
     /// again. So it is noted before the move, and given back once the new place is in a window.
     private var focusToRestore: NSView?
@@ -67,9 +74,20 @@ private final class HostController: NSViewController {
         let content = document.view
         document.removeFromParent()
         addChild(document)
-        content.frame = view.bounds
         content.autoresizingMask = [.width, .height]
         view.addSubview(content)
+        placeDocument()
+    }
+
+    private func placeDocument() {
+        document.view.frame = NSRect(
+            x: 0, y: coveredBottom, width: view.bounds.width, height: max(view.bounds.height - coveredBottom, 0)
+        )
+    }
+
+    override func viewDidLayout() {
+        super.viewDidLayout()
+        placeDocument()
     }
 
     override func viewDidAppear() {

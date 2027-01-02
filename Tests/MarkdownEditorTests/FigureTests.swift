@@ -434,6 +434,132 @@ enum Trouble {
         #expect(attachment.size(fitting: 500).height == 100)
     }
 
+    /// Posting the notification stands for the reader coming back from wherever they replaced the file.
+    @Test(arguments: [true, false])
+    func aPictureReplacedWhileTheReaderWasAwayIsShownOnReturn(isInViewMeanwhile: Bool) async throws {
+        let images = try TestImages()
+        try images.write("picture.png", width: 300, height: 100)
+        let text = "![](picture.png)\n\n" + String(repeating: "A paragraph of text.\n\n", count: 200)
+        let document = await openDocument(text, baseURL: images.directory)
+        let textView = document.controller.primary.textView
+        _ = try await shownPicture(in: document.controller.primary, of: document)
+        if !isInViewMeanwhile {
+            document.scroll(toY: 3000)
+            #expect(await waitUntil {
+                document.renderNow()
+                return firstView(ImageView.self, in: textView) == nil
+            })
+        }
+
+        try images.write("picture.png", width: 300, height: 250)
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: document.window)
+        document.scroll(toY: 0)
+
+        #expect(await waitUntil {
+            document.renderNow()
+            let picture = firstView(ImageView.self, in: textView)
+            return picture?.frame.size == CGSize(width: 300, height: 250)
+                && (picture?.layer?.contents as? IOSurface)?.height == 250
+        })
+    }
+
+    /// It is there in part first, as while it is being copied.
+    @Test(arguments: ["picture.png", "clip.mp4"])
+    func aFileThatArrivesWhileItsNoticeIsInViewIsShown(file: String) async throws {
+        let images = try TestImages()
+        let whole = file.hasSuffix("mp4")
+            ? try await images.writeVideo("source.mp4", width: 320, height: 180)
+            : try images.write("source.png", width: 300, height: 100)
+        let url = images.directory.appendingPathComponent(file)
+        let document = await openDocument("![](\(file))\n", baseURL: images.directory)
+        let textView = document.controller.primary.textView
+        #expect(await waitUntil {
+            document.renderNow()
+            return firstView(MissingPictureView.self, in: textView)?.window != nil
+        })
+        let line = try #require(document.topLine)
+
+        try Data(repeating: 7, count: 100).write(to: url)
+        // Past the next look for it.
+        try await Task.sleep(for: .milliseconds(1500))
+        document.renderNow()
+        #expect(document.topLine === line)
+
+        try Data(contentsOf: whole).write(to: url)
+        #expect(await waitUntil {
+            document.renderNow()
+            return firstView(ImageView.self, in: textView)?.layer?.contents != nil
+        })
+        #expect(firstView(MissingPictureView.self, in: textView) == nil)
+    }
+
+    /// As reading does to a file that is in iCloud and has not been downloaded.
+    @Test func aFileThatChangesAsItIsReadIsReadAgain() async throws {
+        let images = try TestImages()
+        let url = try images.write("clip.mp4", width: 30, height: 10)
+        let frame = try #require(ImageFile.source(at: url).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) })
+        var reads = 0
+        let picture = HeldPicture(url: url) { url, _ in
+            await ImageCache.shared.image(of: url) {
+                reads += 1
+                if reads == 1 {
+                    try? FileManager.default.setAttributes([.modificationDate: Date.distantPast], ofItemAtPath: url.path)
+                }
+                return frame
+            }
+        }
+        let holder = NSObject()
+        var arrived: IOSurface?
+        picture.hold(for: holder, width: 30) { arrived = $0 }
+
+        #expect(await waitUntil { arrived != nil })
+        picture.release(for: holder)
+    }
+
+    /// The other file is one of `/dev`, which is a volume apart from the one with the temporary folder.
+    @Test func aVolumeThatStopsAnsweringHoldsUpOnlyItsOwnPictures() async throws {
+        let images = try TestImages()
+        let here = try images.write("picture.png", width: 10, height: 10)
+        let elsewhere = URL(fileURLWithPath: "/dev/null")
+        let cache = ImageCache()
+        let isStalled = OSAllocatedUnfairLock(initialState: false)
+        let answer = DispatchSemaphore(value: 0)
+        let stalled = Task {
+            await cache.image(at: elsewhere, sharpAt: 10) { _ in
+                isStalled.withLock { $0 = true }
+                _ = answer.wait(timeout: .now() + 60)
+                return nil
+            }?.sharpWidth
+        }
+        #expect(await waitUntil { isStalled.withLock { $0 } })
+
+        var isShown = false
+        let shown = Task { isShown = await cache.image(at: here, sharpAt: 10) != nil }
+
+        #expect(await waitUntil { isShown })
+        answer.signal()
+        _ = await (stalled.value, shown.value)
+    }
+
+    /// As of a video on a volume that is slow to answer.
+    @Test func pressingPlayDoesNotWaitForTheFile() async throws {
+        startApplication()
+        let images = try TestImages()
+        let url = try await images.writeVideo("clip.mp4", width: 320, height: 180)
+        let preview = VideoView(
+            poster: HeldPicture(url: url) { _, _ in nil }, cornerRadius: 0, failureNotice: "", isUnplayable: false,
+            patience: .nanoseconds(0)
+        )
+        let window = NSWindow(contentRect: .zero, styleMask: [], backing: .buffered, defer: false)
+        window.contentView?.addSubview(preview)
+
+        let player = try #require(try play(preview) as? AVPlayerView)
+
+        #expect(player.player?.currentItem == nil)
+        #expect(await waitUntil { player.player?.currentItem != nil })
+        preview.stop()
+    }
+
     /// No frame can be had of it, but it can be played.
     @Test func aVideoOfSoundAloneIsNotTakenToBeBroken() async throws {
         let images = try TestImages()

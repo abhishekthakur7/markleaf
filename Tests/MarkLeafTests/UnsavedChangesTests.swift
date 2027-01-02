@@ -178,6 +178,62 @@ struct UnsavedChangesTests {
         #expect(!desk.session.hasUnsavedChanges)
     }
 
+    @Test func undoAndRedoBackToTheSavedTextLeaveNothingUnsaved() async throws {
+        let desk = try Desk()
+        let a = try desk.file("a.md", "\u{FEFF}alpha")
+        // The text view has no undo manager outside a window.
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentViewController = desk.session.documentController
+        await desk.edit(a)
+        let undo = try #require(desk.session.documentController.primary.textView.undoManager)
+        undo.undo()
+        #expect(desk.shown == "alpha")
+        #expect(!desk.session.hasUnsavedChanges)
+        undo.redo()
+        #expect(desk.session.hasUnsavedChanges)
+        // A save moves what undo has to get back to.
+        desk.session.save()
+        undo.undo()
+        #expect(desk.session.hasUnsavedChanges)
+        undo.redo()
+        #expect(!desk.session.hasUnsavedChanges)
+    }
+
+    /// A long document takes a while to leave editing, and can be typed into and saved until it has.
+    @Test(.timeLimit(.minutes(5)), arguments: [(false, "b.md"), (true, "b.md"), (false, "a.md")])
+    func aSaveOverAHazardGoesThroughWhileTheDocumentIsBeingReplaced(fromAPrompt: Bool, by name: String) async throws {
+        let desk = try Desk()
+        let a = try desk.file("a.md", String(repeating: "\n", count: 80_000))
+        _ = try desk.file("b.md", "bravo")
+        let next = desk.folder.appendingPathComponent(name)
+        // The text view has no undo manager outside a window.
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentViewController = desk.session.documentController
+        await desk.edit(a)
+        desk.session.save()
+        _ = try desk.file("a.md", "theirs")
+        let opening = desk.session.request(next)
+        let undo = try #require(desk.session.documentController.primary.textView.undoManager)
+        // Leaving editing takes a few turns, which `wait` would sleep through.
+        for _ in 0..<20_000 where undo.canUndo {
+            await Task.yield()
+        }
+        try #require(!undo.canUndo && desk.session.isEditing)
+        desk.type("MORE ")
+        desk.answers.unsaved = .save
+        desk.answers.savesAnyway = true
+        if fromAPrompt {
+            #expect(desk.session.mayDiscardDocument())
+        } else {
+            desk.session.save()
+        }
+        #expect(desk.onDisk(a)?.hasPrefix("MORE EDIT ") == true)
+        #expect(!desk.session.hasUnsavedChanges)
+        await opening.value
+        #expect(desk.session.fileURL == next)
+        #expect(desk.shown == desk.onDisk(next))
+    }
+
     @Test func aFailedSaveGoesNoFurther() async throws {
         let desk = try Desk()
         let a = try desk.file("inner/a.md", "alpha"), b = try desk.file("b.md", "bravo")

@@ -18,8 +18,10 @@ struct EditorialLayout: View {
 
     /// How far the fade at the top of the document reaches below the toolbar, or the find bar.
     private static let fade: CGFloat = 22
-    /// What of the window's width the toolbar's ends take from the tabs in its middle.
-    private static let toolbarEnds: CGFloat = 300
+    /// The page the type sheet leaves uncovered, however short the window.
+    private static let leastPageAboveSheet: CGFloat = 80
+    /// What of the window's width the toolbar's ends take from its middle, with "Done" on its button.
+    private static let toolbarEnds: CGFloat = 270
 
     private var isToolbarForward: Bool { isPointerNearToolbar || model.showsTypeControls }
 
@@ -27,15 +29,17 @@ struct EditorialLayout: View {
         let style = model.settings.style
         let colors = PageColors(style.palette)
 
+        let sheetCover = model.showsTypeControls ? sheetHeight : 0
+
         GeometryReader { window in
-            DocumentPage(model: model)
+            DocumentPage(model: model, coveredBottom: sheetCover)
                 .overlay(alignment: .topLeading) {
                     MarginContents(
                         model: model,
                         sections: sections,
                         page: CGSize(
                             width: window.size.width,
-                            height: window.size.height - (model.showsTypeControls ? sheetHeight : 0)
+                            height: window.size.height - sheetCover
                         ),
                         isPointerAtEdge: isPointerAtEdge
                     )
@@ -44,6 +48,7 @@ struct EditorialLayout: View {
                     if model.showsTypeControls {
                         TypeSheet(settings: model.settings, colors: colors, kind: session.kind) { model.showsTypeControls = false }
                             .onGeometryChange(for: CGFloat.self, of: \.size.height) { sheetHeight = $0 }
+                            .padding(.top, Self.leastPageAboveSheet)
                             .transition(reducesMotion ? .opacity : .offset(y: 28).combined(with: .opacity))
                     }
                 }
@@ -82,6 +87,7 @@ struct EditorialLayout: View {
                     )
                 } else {
                     Heading(session: session, sections: sections, style: style, colors: colors, isForward: isToolbarForward)
+                        .frame(maxWidth: max(windowWidth - Self.toolbarEnds, 0))
                 }
             }
             .sharedBackgroundVisibility(.hidden)

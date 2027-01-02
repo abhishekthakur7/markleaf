@@ -94,6 +94,36 @@ private let longer = String(repeating: "Longer ", count: 20)
         #expect(await waitUntil { document.isSettled })
     }
 
+    /// A step of undo, such as taking back text that was dragged elsewhere, can make several edits
+    /// before any of them is drawn.
+    @Test func linesBelowTwoEditsTakenBackAtOnceAreDrawnAsTheyWere() async throws {
+        let above = paragraphs("Above", 5)
+        let text = above + "```\ncode\n```\n\n" + paragraphs("Below", 8)
+        let document = await openDocument(text, mode: .live, height: 900)
+        func fonts() -> [NSFont?] {
+            document.renderNow()
+            return document.builtLines.map {
+                $0.length > 0 ? $0.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil
+            }
+        }
+        let before = fonts()
+        let textView = document.controller.primary.textView
+        let history = try #require(document.controller.undoManager)
+        history.beginUndoGrouping()
+        let kept = paragraphs("Above", 1).utf16.count
+        textView.insertText("", replacementRange: NSRange(location: kept, length: above.utf16.count - kept))
+        textView.insertText("", replacementRange: NSRange(location: offset(of: "```\n\nBelow", in: textView.string), length: 3))
+        history.endUndoGrouping()
+        _ = fonts()
+
+        document.undo()
+        try await document.settle()
+        // Where the caret is, syntax shows.
+        document.placeCaret(at: 0)
+        #expect(document.controller.text == text)
+        #expect(fonts() == before)
+    }
+
     /// Edits the source at several places at once, as Replace All does: to the view that is one change
     /// from the first to the last of them, and it leaves the source scrolled where it was.
     private func insert(_ string: String, before needles: [String], in document: DocumentProbe) throws {

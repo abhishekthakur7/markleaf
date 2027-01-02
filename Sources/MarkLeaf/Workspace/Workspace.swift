@@ -6,12 +6,7 @@ import Observation
 @MainActor
 @Observable
 final class Workspace {
-    private struct Opening {
-        let tab: DocumentSession
-        /// Made for this file, and so taken away again if the file does not arrive.
-        let isNew: Bool
-        let task: Task<Void, Never>
-    }
+    private typealias Opening = (tab: DocumentSession, task: Task<Void, Never>)
 
     private(set) var folder: FolderTree?
     /// In the order the tab row shows them. Never empty: with nothing open it holds one empty session.
@@ -106,9 +101,9 @@ final class Workspace {
         let openings = files.map { url in
             if let tab = tab(of: url) {
                 keep(tab)
-                return opening(url, in: tab, isNew: false)
+                return opening(url, in: tab)
             }
-            return opening(url, in: addTab(), isNew: true)
+            return opening(url, in: addTab())
         }
         await finish(openings, otherwise: previous)
         // It may have been closed while the files were on their way.
@@ -119,10 +114,9 @@ final class Workspace {
     func preview(_ url: URL) async {
         if let tab = tab(of: url) { return await select(tab, showing: url) }
         let previous = front
-        let isNew = preview == nil
         let tab = preview ?? addTab()
         preview = tab
-        await finish([opening(url, in: tab, isNew: isNew)], otherwise: previous)
+        await finish([opening(url, in: tab)], otherwise: previous)
     }
 
     /// Shows the file in a tab that stays.
@@ -132,7 +126,7 @@ final class Workspace {
             return await select(tab, showing: url)
         }
         let previous = front
-        await finish([opening(url, in: addTab(), isNew: true)], otherwise: previous)
+        await finish([opening(url, in: addTab())], otherwise: previous)
     }
 
     func keep(_ tab: DocumentSession) {
@@ -167,14 +161,16 @@ final class Workspace {
         !showsTabs
     }
 
-    /// Closes the tab, unless the reader keeps it for its unsaved changes.
+    /// Closes the tab, unless the reader keeps it for its unsaved changes, or asks for its file again while
+    /// being asked about them.
     @discardableResult
     func close(_ tab: DocumentSession) -> Bool {
         guard !questions.isAsking, index(of: tab) != nil else { return false }
         if tab.hasUnsavedChanges {
             select(tab)
         }
-        guard tab.mayDiscardDocument() else { return false }
+        let wasAwaited = tab.arrival != nil
+        guard tab.mayDiscardDocument(), wasAwaited || tab.arrival == nil else { return false }
         remove(tab)
         return true
     }
@@ -189,6 +185,10 @@ final class Workspace {
             }
             // Also takes the edits given up out of the document, which stays if a later tab is cancelled.
             guard tab.mayCloseWindow() else { return false }
+            // The file read over edits given up may be gone, and the tab then has to go too.
+            if let arrival = tab.arrival {
+                Task { await finish([(tab, arrival)], otherwise: tab) }
+            }
         }
         return true
     }
@@ -242,19 +242,24 @@ final class Workspace {
         }
     }
 
-    private func opening(_ url: URL, in tab: DocumentSession, isNew: Bool) -> Opening {
+    private func opening(_ url: URL, in tab: DocumentSession) -> Opening {
         let task = tab.request(url)
         select(tab)
-        return Opening(tab: tab, isNew: isNew, task: task)
+        return (tab, task)
     }
 
     private func finish(_ openings: [Opening], otherwise previous: DocumentSession) async {
         for opening in openings {
             await opening.task.value
         }
-        let arrived = openings.map(\.tab).last { !$0.isEmpty }
-        for opening in openings where opening.isNew && opening.tab.isEmpty {
-            remove(opening.tab, bringingForward: arrived ?? previous)
+        let arrived = openings.map(\.tab).last { !$0.isEmpty && !$0.didNotArrive }
+        for (tab, _) in openings {
+            if tab.isEmpty {
+                remove(tab, bringingForward: arrived ?? previous)
+            } else if tab === front, tab.didNotArrive {
+                // It still has its last file, which is not what it was brought forward for.
+                select(arrived ?? previous)
+            }
         }
     }
 

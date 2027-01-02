@@ -36,6 +36,46 @@ struct DiagramRendererTests {
         }
     }
 
+    /// One has no size to make a PDF of, the other has one but nothing in it.
+    @Test(.timeLimit(.minutes(5)), arguments: ["info", "graph TD\n"])
+    func aDiagramWithNothingToShowIsUndrawable(source: String) async throws {
+        let page = MermaidPage()
+        try await page.load()
+        // A page that is waiting for a PDF it will never get is let go of here.
+        let watchdog = Task {
+            try await Task.sleep(for: .seconds(120))
+            page.close()
+        }
+        defer { watchdog.cancel() }
+
+        #expect(try await page.render(source: source, configuration: Self.configuration) == nil)
+    }
+
+    /// WebKit splits a PDF this tall into pages.
+    @Test(.timeLimit(.minutes(5)))
+    func aVeryTallDiagramIsDrawnWhole() async throws {
+        let messages = (0..<500).map { "  A->>B: message \($0)\n" }.joined()
+        let attachment = DiagramAttachment(source: "sequenceDiagram\n" + messages, renderer: Self.renderer)
+        var isDrawn = false
+        attachment.onChange = { isDrawn = true }
+        attachment.prepare(in: Self.look)
+        // Drawing takes far longer than anything else when many tests are running.
+        for _ in 0..<10 where !isDrawn {
+            _ = await waitUntil { isDrawn }
+        }
+        let view = try #require(attachment.makeView())
+        view.frame.size = attachment.size(fitting: 680)
+        #expect(view.frame.height > 14_400)
+
+        let end = CGRect(x: 0, y: 0, width: view.frame.width, height: 200)
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: end))
+        view.cacheDisplay(in: end, to: bitmap)
+        let isAnythingDrawn = (0..<bitmap.pixelsHigh).contains { y in
+            (0..<bitmap.pixelsWide).contains { bitmap.colorAt(x: $0, y: y)?.alphaComponent ?? 0 > 0 }
+        }
+        #expect(isAnythingDrawn)
+    }
+
     @Test(.timeLimit(.minutes(5)), arguments: [
         "flowchart TD\n  A@{ img: \"ADDRESS/node.png\", label: \"x\" } --> B\n",
         "flowchart TD\n  A[\"<img src='ADDRESS/label.png'>\"] --> B\n",
@@ -79,6 +119,44 @@ struct DiagramRendererTests {
             for: block, source: (markdown as NSString).substring(with: block.range), context: EmbedContext()
         )
         #expect((attachment as? DiagramAttachment)?.source == code)
+    }
+
+    @Test func aDiagramShownAsSourceIsEstimatedAsItsText() throws {
+        let markdown = "```mermaid\nflowchart TD\n  A -->\n```\n"
+        let document = MarkdownParser.parse(markdown)
+        let store = EmbedStore(look: Self.look, youTube: .live)
+        store.update(for: document, text: markdown as NSString)
+        let attachment = try #require(store.attachment(forBlockAt: 0))
+        func estimate() -> CGFloat? {
+            store.estimatedHeight(of: document.blocks[0], beginsBlock: true, in: Self.look.theme, pageWidth: 680)
+        }
+        #expect(estimate() == EmbedAttachment.estimatedPictureHeight)
+
+        attachment.markUnavailable()
+
+        // `nil` leaves it to be estimated as any block of text.
+        #expect(estimate() == nil)
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func theRenderingsDrawnLongestAgoAreDeletedWhenTheyTakeTooMuch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (age, name) in ["new", "older", "oldest"].enumerated() {
+            let file = directory.appendingPathComponent(name).appendingPathExtension("pdf")
+            try Data(count: 100).write(to: file)
+            try FileManager.default.setAttributes(
+                [.modificationDate: Date(timeIntervalSinceNow: Double(-3600 * age))], ofItemAtPath: file.path
+            )
+        }
+
+        _ = DiagramRenderer(cacheDirectory: directory, diskLimit: 250)
+
+        func names() -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []).sorted()
+        }
+        #expect(await waitUntil { names() == ["new.pdf", "older.pdf"] })
     }
 
     enum Step: CaseIterable { case load, render }
@@ -138,19 +216,22 @@ struct DiagramRendererTests {
         #expect(pages.asked.count == 2)
     }
 
-    enum Sighting: CaseIterable { case near, viewRequested }
+    enum Sighting: CaseIterable { case stillOnScreen, near, viewRequested }
 
     @Test(.timeLimit(.minutes(5)), arguments: Sighting.allCases)
-    func aDiagramThatFailedIsDrawnWhenItNextComesIntoView(sighting: Sighting) async {
-        let pages = Pages { source, page in source != nil && page <= 2 ? .crash : .draw }
+    func aDiagramThatFailedIsDrawnWithoutBeingEdited(sighting: Sighting) async {
+        // Each render is two tries. One that stays on screen is rendered again by itself, and only once.
+        let crashes = sighting == .stillOnScreen ? 2 : 4
+        let pages = Pages { source, page in source != nil && page <= crashes ? .crash : .draw }
         let attachment = DiagramAttachment(source: "a", renderer: pages.renderer())
         var isDrawn = false
         attachment.onChange = { isDrawn = true }
         attachment.prepare(in: Self.look)
-        #expect(await waitUntil { pages.asked.count == 2 })
+        #expect(await waitUntil { pages.asked.count >= crashes })
 
         #expect(await waitUntil {
             switch sighting {
+            case .stillOnScreen: break
             case .near: attachment.viewIsNear()
             case .viewRequested: _ = attachment.makeView()
             }

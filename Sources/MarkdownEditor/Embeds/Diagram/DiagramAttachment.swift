@@ -4,7 +4,7 @@ final class DiagramAttachment: EmbedAttachment {
     /// The code as Mermaid is given it.
     let source: String
     private let renderer: DiagramRenderer
-    private var diagram: NSPDFImageRep?
+    private var diagram: DiagramPicture?
     /// Whether `diagram` is that of the source as it was before an edit.
     private var isOutdated = false
     /// The look that is drawn or being drawn. None after a failure, so that it is asked for again.
@@ -46,8 +46,12 @@ final class DiagramAttachment: EmbedAttachment {
         configuration = new
         // Holds the attachment weakly, so that one that has been discarded waits for no render.
         Task { @MainActor [weak self, renderer, source] in
-            let rendering = await renderer.render(source, configuration: new) { [weak self] in
-                self?.configuration == new
+            let isWanted = { [weak self] in self?.configuration == new }
+            var rendering = await renderer.render(source, configuration: new, isWanted: isWanted)
+            // Nothing else asks again for a diagram that stays on screen.
+            if case .failed = rendering, isWanted() {
+                try? await Task.sleep(for: renderer.retryPause)
+                rendering = await renderer.render(source, configuration: new, isWanted: isWanted)
             }
             guard let self, configuration == new else { return }
             switch rendering {
@@ -80,9 +84,9 @@ final class DiagramAttachment: EmbedAttachment {
 /// Holds a bitmap of the diagram only while it is on screen, as every view does. As the attachment's
 /// image, the diagram would be drawn again with each keystroke in the text around it.
 private final class DiagramView: NSView {
-    private let diagram: NSPDFImageRep
+    private let diagram: DiagramPicture
 
-    init(diagram: NSPDFImageRep) {
+    init(diagram: DiagramPicture) {
         self.diagram = diagram
         super.init(frame: .zero)
     }
@@ -93,6 +97,6 @@ private final class DiagramView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        diagram.draw(in: bounds)
+        diagram.draw(in: bounds, dirtyRect: dirtyRect)
     }
 }

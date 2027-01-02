@@ -16,6 +16,8 @@ final class TextViewport {
 
     /// Being off by less than this many points counts as being in the right place.
     private static let tolerance: CGFloat = 0.5
+    /// How much of one page is on the next one too.
+    private static let pageOverlap: CGFloat = 20
 
     private let scrollView: PageScrollView
     private let textView: MarkdownTextView
@@ -45,6 +47,8 @@ final class TextViewport {
         }
         scroller.position = { [weak self] in self?.scrollerPosition }
         scroller.onMove = { [weak self] in self?.scroll(toScrollerValue: $0) }
+        scroller.onPage = { [weak self] in self?.scrollByPage(forward: $0) }
+        textView.scrollByPage = { [weak self] in self?.scrollByPage(forward: $0) }
     }
 
     /// The part of the text view that no toolbar, sidebar or find bar lies over. Text shows through
@@ -101,6 +105,36 @@ final class TextViewport {
         guard let place else { return }
         restore(place)
         topLine?.resizeAnchor = place
+    }
+
+    /// Scrolls by what can be read at once, less an overlap. A line that the edge left behind cuts
+    /// through is whole on the new page.
+    func scrollByPage(forward: Bool) {
+        layOut()
+        let readable = viewHeight - fade
+        let step = max(readable - Self.pageOverlap, readable / 2)
+        let top = openRect.minY
+        var target = top + (forward ? step : -step)
+        if forward {
+            if let cut = line(across: top + viewHeight), cut.minY - fade > top + Self.tolerance {
+                target = min(target, cut.minY - fade)
+            }
+        } else if let cut = line(across: top + fade), cut.maxY - viewHeight < top - Self.tolerance {
+            target = max(target, cut.maxY - viewHeight)
+        }
+        scroll(toY: target)
+    }
+
+    /// The laid out line that has some of itself on either side of `y`, both in the coordinates of the
+    /// text view.
+    private func line(across y: CGFloat) -> CGRect? {
+        let origin = textView.textContainerOrigin.y
+        guard let fragment = textView.textLayoutManager?.textLayoutFragment(for: CGPoint(x: 0, y: y - origin))
+        else { return nil }
+        let top = fragment.layoutFragmentFrame.minY + origin
+        return fragment.textLineFragments.lazy
+            .map { $0.typographicBounds.offsetBy(dx: 0, dy: top) }
+            .first { $0.minY < y && $0.maxY > y }
     }
 
     /// Puts the top of the view `y` points down the text view, or as near to that as it goes.

@@ -153,6 +153,66 @@ private let sidebarWidth: CGFloat = 250
         #expect(y > toolbarHeight && y < toolbarHeight + document.viewportHeight)
     }
 
+    /// Page Down through to the end, and Page Up back.
+    @Test(arguments: [(UInt16(121), "\u{F72D}"), (UInt16(116), "\u{F72C}")])
+    func pagingShowsEveryLineClearOfTheToolbarAndTheFade(keyCode: UInt16, character: String) async throws {
+        let text = unevenDocument(sections: 12)
+        let document = await openDocument(text) {
+            $0.cover(top: toolbarHeight, left: 0)
+            $0.controller.topFadeHeight = 22
+        }
+        let textView = document.controller.primary.textView
+        _ = document.layoutEntireDocument()
+        try await document.settle()
+        var lines: [CGRect] = []
+        let layoutManager = try #require(textView.textLayoutManager)
+        layoutManager.enumerateTextLayoutFragments(from: layoutManager.documentRange.location, options: []) {
+            let origin = $0.layoutFragmentFrame.origin.y + textView.textContainerOrigin.y
+            lines += $0.textLineFragments.map { $0.typographicBounds.offsetBy(dx: 0, dy: origin) }
+            return true
+        }
+        let isDown = keyCode == 121
+        document.scroll(toY: isDown ? 0 : textView.frame.height)
+        try await document.settle()
+
+        var seen: [ClosedRange<CGFloat>] = []
+        var previous = -CGFloat.infinity
+        while abs(document.scrollOffset - previous) >= 1 {
+            previous = document.scrollOffset
+            seen.append((previous + 22 - 0.5)...(previous + document.viewportHeight + 0.5))
+            textView.keyDown(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: document.window.windowNumber, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: false, keyCode: keyCode
+            )))
+            try await document.settle()
+        }
+
+        #expect(seen.count > 2)
+        let skipped = lines.filter { line in !seen.contains { $0.contains(line.minY) && $0.contains(line.maxY) } }
+        #expect(skipped.isEmpty)
+    }
+
+    /// As when the design changes under a document in a tab that is not in front.
+    @Test func aTopThatStartsToFadeKeepsTheLineAtTheTopBelowTheFade() async throws {
+        let document = await openDocument(longText) {
+            $0.cover(top: toolbarHeight, left: 0)
+        }
+        let item = document.controller.outline.items[100]
+        document.controller.scroll(to: item)
+        try await document.settle()
+
+        let view = document.controller.view
+        let content = try #require(view.superview)
+        view.removeFromSuperview()
+        document.controller.style = DocumentStyle(design: .editorial)
+        document.controller.topFadeHeight = 22
+        content.addSubview(view)
+        try await document.settle()
+
+        #expect(abs(try #require(document.position(ofLineAt: item.location)).y - toolbarHeight - 22) < 1)
+    }
+
     @Test func theColumnKeepsItsWidthWhenTheScrollBarTakesRoom() async throws {
         let document = await openDocument(longText)
         let width = try #require(document.textWidth)

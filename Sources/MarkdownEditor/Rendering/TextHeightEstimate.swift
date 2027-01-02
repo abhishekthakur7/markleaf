@@ -4,14 +4,18 @@ import Foundation
 struct TextHeightEstimate {
     private let lineHeight: CGFloat
     private let characterWidth: CGFloat
+    private let wideCharacterWidth: CGFloat
 
     init(_ style: TextStyle) {
         lineHeight = style.lineHeight
         characterWidth = style.characterWidth
+        wideCharacterWidth = style.wideCharacterWidth
     }
 
-    func height(of length: Int, in width: CGFloat) -> CGFloat {
-        max((CGFloat(length) * characterWidth / max(width, 1)).rounded(.up), 1) * lineHeight
+    /// `wide` is how many of the `length` characters are full-width ones.
+    func height(of length: Int, wide: Int = 0, in width: CGFloat) -> CGFloat {
+        let text = CGFloat(length - wide) * characterWidth + CGFloat(wide) * wideCharacterWidth
+        return max((text / max(width, 1)).rounded(.up), 1) * lineHeight
     }
 }
 
@@ -26,5 +30,23 @@ extension NSString {
             rest = NSRange(location: tab.upperBound, length: rest.upperBound - tab.upperBound)
         }
         return columns + rest.length
+    }
+
+    /// How many characters of the line at `line` are about as wide as they are tall, as those of
+    /// Chinese, Japanese and Korean are.
+    func wideCharacters(in line: NSRange) -> Int {
+        withUnsafeTemporaryAllocation(of: unichar.self, capacity: line.length) { units in
+            guard let start = units.baseAddress else { return 0 }
+            getCharacters(start, range: line)
+            return units.count {
+                switch $0 {
+                case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFF60,
+                     0xFFE0...0xFFE6: true
+                // The first halves of the ideographs beyond the first plane.
+                case 0xD840...0xD8BF: true
+                default: false
+                }
+            }
+        }
     }
 }

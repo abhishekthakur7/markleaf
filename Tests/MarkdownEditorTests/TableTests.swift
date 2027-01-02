@@ -70,3 +70,55 @@ func aNarrowColumnIsNotSqueezedByWideOnes(source: String, page: CGFloat) throws 
     #expect(try #require(widths.last) - style.columnGap >= needed, "\(widths)")
     #expect(abs(widths.reduce(0, +) - page) < 0.01)
 }
+
+@MainActor
+@Test(arguments: [
+    // Too many columns for the page with the usual gaps between them.
+    (String(repeating: "| 2027 ", count: 18) + "|\n" + String(repeating: "|---", count: 18) + "|", 680.0),
+    // Short words, beside words so long that the room is nearly all theirs.
+    (
+        "| a | b | c |\n|---|---|---|\n" + String(repeating: "| https://example.com/reports/2027/quarterly/summary.csv ", count: 2)
+            + "| a b c d e f g h |",
+        600.0
+    ),
+])
+func noColumnOfATableIsTooNarrowToRead(source: String, page: CGFloat) throws {
+    guard case .table(let content) = try #require(MarkdownParser.parse(source).blocks.first).kind else {
+        Issue.record("not a table")
+        return
+    }
+    let style = Theme(DocumentStyle(design: .native)).table
+    let measurement = TableLayout(content: content, style: style).measure(fitting: page)
+    let narrowest = measurement.columnWidths.enumerated().map { $1 - measurement.gap(before: $0) }.min() ?? 0
+    #expect(narrowest >= 2 * style.cell.font.pointSize, "\(measurement.columnWidths)")
+    #expect(abs(measurement.size.width - page) < 0.01)
+}
+
+/// Only the rows in sight are drawn again, which must come out as they do when all are.
+@MainActor
+@Test func partOfATableIsDrawnAsItIsWithTheWholeOfIt() throws {
+    let source = "| n | text |\n|---|---|\n" + (1...40).map { "| \($0) | row<br>\($0) |" }.joined(separator: "\n")
+    guard case .table(let content) = try #require(MarkdownParser.parse(source).blocks.first).kind else {
+        Issue.record("not a table")
+        return
+    }
+    let layout = TableLayout(content: content, style: Theme(DocumentStyle(design: .editorial)).table)
+    let view = TableView(layout: layout)
+    view.frame = CGRect(origin: .zero, size: layout.measure(fitting: 300).size)
+
+    func drawing(of rect: CGRect) throws -> NSBitmapImageRep {
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: rect))
+        view.cacheDisplay(in: rect, to: bitmap)
+        return bitmap
+    }
+    let whole = try drawing(of: view.bounds)
+    let scale = whole.pixelsWide / Int(view.bounds.width)
+    // The top of the table, some rows of its middle and its end.
+    for top in [0, (view.bounds.height / 2).rounded(), view.bounds.height - 90] {
+        let part = try drawing(of: CGRect(x: 0, y: top, width: view.bounds.width, height: 90))
+        let differing = (0..<part.pixelsHigh).filter { y in
+            (0..<part.pixelsWide).contains { x in part.colorAt(x: x, y: y) != whole.colorAt(x: x, y: Int(top) * scale + y) }
+        }
+        #expect(differing == [], "from \(top)")
+    }
+}

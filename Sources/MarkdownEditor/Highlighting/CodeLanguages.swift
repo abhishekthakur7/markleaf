@@ -126,6 +126,16 @@ extension CodeLanguage {
         regions: [.string("\""), .string("'"), .lineComment("//"), .blockComment()]
     )
 
+    private static let substitutions: [CodeRegion] = [
+        .backticks, .arithmetic("$("), .interpolation("$(", ")", nested: "("),
+    ]
+    /// `${…}` in a string, which has the string's colour, and whose quotes do not end the string.
+    private static let expansionInString = CodeRegion(
+        "${", "}", nested: "${", .literal,
+        .text(escape: .backslash, inner: substitutions + [.string("\"", inner: substitutions, spansLines: true)]),
+        spansLines: true
+    )
+
     private static let shell = CodeLanguage(
         ["bash", "sh", "shell", "zsh", "ksh"],
         keywords: """
@@ -141,9 +151,7 @@ extension CodeLanguage {
         wordStarts: "-./",
         regions: [
             .lineComment("#", when: .shellComment),
-            .string(
-                "\"", inner: [.backticks, .arithmetic("$("), .interpolation("$(", ")", nested: "(")], spansLines: true
-            ),
+            .string("\"", inner: substitutions + [expansionInString], spansLines: true),
             .string("'", escape: nil, spansLines: true),
             .string("$'", "'", spansLines: true),
             .backticks,

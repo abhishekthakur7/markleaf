@@ -13,11 +13,13 @@ final class AppModel {
     /// SwiftUI hands this only to views and commands, so the menus, which are there for as long as
     /// the app is, leave it here.
     @ObservationIgnored var openWindow: OpenWindowAction?
+    @ObservationIgnored private var appliedDesign: DocumentStyle.Design
     @ObservationIgnored private var appliedIcon: AppSettings.Icon?
     @ObservationIgnored private var appliedAppearance: AppSettings.Appearance?
 
     init(settings: AppSettings) {
         self.settings = settings
+        appliedDesign = settings.design
         settings.onChange = { [weak self] in self?.applySettings() }
         workspace.showWindow = { [weak self] in self?.showMainWindow() }
     }
@@ -29,6 +31,11 @@ final class AppModel {
 
     func applySettings() {
         workspace.style = settings.style
+        // Each design has type controls of its own, and those open in one are not asked for in the next.
+        if settings.design != appliedDesign {
+            appliedDesign = settings.design
+            showsTypeControls = false
+        }
         // Every change of a setting comes here, each step of a slider too, and a new picture for the
         // Dock is not free.
         if settings.icon != appliedIcon || settings.appearance != appliedAppearance {

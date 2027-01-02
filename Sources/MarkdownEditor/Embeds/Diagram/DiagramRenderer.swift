@@ -48,15 +48,18 @@ final class DiagramRenderer {
     /// failed must not start a web process each time.
     static let retryPause: Duration = .seconds(5)
 
+    /// What the renderings on disk may take up. Most take a few tens of KB.
+    private static let diskLimit = 50_000_000
+
     private struct Job {
         /// One for each that waits for the result.
         var isWanted: [() -> Bool]
         let work: Task<DiagramRendering<Data>, Never>
     }
 
+    let retryPause: Duration
     private let idleTimeout: Duration = .seconds(1)
     private let deadline: Duration
-    private let retryPause: Duration
     private let makePage: () -> any DiagramPage
 
     private var page: (any DiagramPage)?
@@ -66,7 +69,7 @@ final class DiagramRenderer {
     /// How often each source has taken longer than the deadline to draw.
     private var overruns: [String: Int] = [:]
     private var failures: [String: ContinuousClock.Instant] = [:]
-    private let memoryCache = NSCache<NSString, NSPDFImageRep>()
+    private let memoryCache = NSCache<NSString, DiagramPicture>()
     private let cacheDirectory: URL?
 
     /// Without a `cacheDirectory`, renderings are kept in memory only.
@@ -74,6 +77,7 @@ final class DiagramRenderer {
         cacheDirectory: URL?,
         deadline: Duration = DiagramRenderer.deadline,
         retryPause: Duration = DiagramRenderer.retryPause,
+        diskLimit: Int = DiagramRenderer.diskLimit,
         makePage: @escaping () -> any DiagramPage = { MermaidPage() }
     ) {
         self.cacheDirectory = cacheDirectory
@@ -82,22 +86,20 @@ final class DiagramRenderer {
         self.makePage = makePage
         if let cacheDirectory {
             try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+            Task.detached(priority: .utility) { Self.prune(cacheDirectory, toFit: diskLimit) }
         }
     }
 
-    /// The drawing itself and not an `NSImage` of it, which keeps a bitmap for as long as it exists
-    /// after each size it is drawn at.
-    ///
     /// A render still waiting its turn is skipped, and gives `failed`, once `isWanted` is false for
     /// all who asked for it.
     func render(
         _ source: String, configuration: MermaidConfiguration, isWanted: @escaping () -> Bool = { true }
-    ) async -> DiagramRendering<NSPDFImageRep> {
+    ) async -> DiagramRendering<DiagramPicture> {
         let key = Self.cacheKey(source: source, configuration: configuration)
         if let cached = memoryCache.object(forKey: key as NSString) {
             return .drawn(cached)
         }
-        if let file = file(for: key), let data = try? Data(contentsOf: file), let image = NSPDFImageRep(data: data) {
+        if let file = file(for: key), let data = try? Data(contentsOf: file), let image = DiagramPicture(data: data) {
             memoryCache.setObject(image, forKey: key as NSString)
             return .drawn(image)
         }
@@ -111,7 +113,7 @@ final class DiagramRenderer {
 
         switch await work.value {
         case .drawn(let data):
-            guard let image = memoryCache.object(forKey: key as NSString) ?? NSPDFImageRep(data: data) else {
+            guard let image = memoryCache.object(forKey: key as NSString) ?? DiagramPicture(data: data) else {
                 return .failed
             }
             memoryCache.setObject(image, forKey: key as NSString)
@@ -209,10 +211,29 @@ final class DiagramRenderer {
         cacheDirectory?.appendingPathComponent(key).appendingPathExtension("pdf")
     }
 
+    /// Deletes the renderings drawn longest ago, until the rest take no more than `limit` bytes.
+    private nonisolated static func prune(_ directory: URL, toFit limit: Int) {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        let renderings = files.filter { $0.pathExtension == "pdf" }.compactMap { file in
+            (try? file.resourceValues(forKeys: Set(keys))).map { values in
+                (file: file, size: values.fileSize ?? 0, date: values.contentModificationDate ?? .distantPast)
+            }
+        }
+        var total = 0
+        for rendering in renderings.sorted(by: { $0.date > $1.date }) {
+            total += rendering.size
+            if total > limit {
+                try? FileManager.default.removeItem(at: rendering.file)
+            }
+        }
+    }
+
     private static func cacheKey(source: String, configuration: MermaidConfiguration) -> String {
-        // "mermaid-11" stands for the bundled Mermaid. Change it whenever that is updated, or what the
-        // old one drew goes on being served from disk.
-        let digest = SHA256.hash(data: Data("mermaid-11|\(configuration.json)|\(source)".utf8))
+        // "mermaid-11" stands for the bundled Mermaid, and the number after it for what diagram.js
+        // makes of its output. Change them with those, or what was drawn before goes on being served
+        // from disk.
+        let digest = SHA256.hash(data: Data("mermaid-11/2|\(configuration.json)|\(source)".utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 }

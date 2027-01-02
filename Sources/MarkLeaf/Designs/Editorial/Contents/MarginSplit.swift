@@ -4,7 +4,7 @@ import SwiftUI
 enum MarginPart: LayoutValueKey, Equatable {
     case heading(Int)
     case list(Int)
-    /// Lies over the lower section's rule, and has no height unless there is something to share.
+    /// Lies over the lower section's rule, and has no height unless it can move.
     case divider
 
     static let defaultValue: MarginPart? = nil
@@ -17,22 +17,21 @@ extension View {
 }
 
 /// One section of the margin above another, each a heading over a list. The lists are as tall as what
-/// they list while both fit. Otherwise `split` is the upper one's share, and what one leaves the other
-/// has.
+/// they list while both fit. Otherwise `split` is the upper one's share, which leaves each list three
+/// rows, and what one leaves the other has.
 struct MarginSplit: Layout {
     let split: Double
     let gap: CGFloat
     let maxHeight: CGFloat
 
     private static let dividerReach: CGFloat = 7
-    /// The upper list keeps three rows, however small its share, and a divider being dragged leaves each
-    /// list as many.
     private static let leastList = 3 * MarginMetrics.rowHeight
 
     static func heights(upper: CGFloat, lower: CGFloat, room: CGFloat, split: Double) -> (upper: CGFloat, lower: CGFloat) {
         let room = max(room, 0)
         if upper + lower <= room { return (upper, lower) }
-        let shared = min(max(min(upper, leastList), room * split), room)
+        // Half each where there are not three rows for both.
+        let shared = room < 2 * leastList ? room / 2 : min(max(room * split, leastList), room - leastList)
         if upper < shared { return (upper, room - upper) }
         if lower < room - shared { return (room - lower, lower) }
         return (shared, room - shared)
@@ -72,7 +71,9 @@ struct MarginSplit: Layout {
         }
         let lists = Self.heights(upper: natural[0], lower: natural[1], room: room, split: split)
         let lowerTop = headings[0] + lists.upper + between
-        let overflows = natural[0] + natural[1] > room
+        // A divider that cannot move is given no height, so that it is not there to be pointed at.
+        let canMove = Self.heights(upper: natural[0], lower: natural[1], room: room, split: 0)
+            != Self.heights(upper: natural[0], lower: natural[1], room: room, split: 1)
 
         return subviews.map { subview in
             let (y, height): (CGFloat, CGFloat) = switch subview[MarginPart.self] {
@@ -80,7 +81,7 @@ struct MarginSplit: Layout {
             case .list(0): (headings[0], lists.upper)
             case .heading: (lowerTop, headings[1])
             case .list: (lowerTop + headings[1], lists.lower)
-            case .divider: (lowerTop - Self.dividerReach, overflows ? 2 * Self.dividerReach : 0)
+            case .divider: (lowerTop - Self.dividerReach, canMove ? 2 * Self.dividerReach : 0)
             case nil: (0, 0)
             }
             return CGRect(x: 0, y: y, width: width, height: height)

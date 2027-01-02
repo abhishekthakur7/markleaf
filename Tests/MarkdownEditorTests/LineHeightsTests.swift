@@ -26,6 +26,21 @@ import Testing
         #expect(estimate("ab\t") == estimate("ab  "))
     }
 
+    /// Their characters are about twice as wide as the average Latin one.
+    @MainActor
+    @Test func textInFullWidthCharactersIsEstimatedAboutAsTallAsItIsLaidOut() async throws {
+        let paragraph = String(repeating: "気象観測所は長い尾を引く小さなプロジェクトです。", count: 5)
+        let text = Array(repeating: paragraph, count: 20).joined(separator: "\n\n")
+        let document = await openDocument(text)
+        let styler = LineStyler(style: document.controller.style, isDark: false, youTube: .live)
+        let estimated = styler.estimatedLines(
+            in: NSRange(location: 0, length: text.utf16.count), of: text as NSString,
+            parsedAs: MarkdownParser.parse(text), mode: .read, width: try #require(document.textWidth)
+        ).reduce(0) { $0 + $1.height }
+
+        #expect(abs(estimated / document.layoutEntireDocument() - 1) < 0.1)
+    }
+
     @Test(arguments: 1...20)
     func linesAreFoundWhereTheyAreAfterEdits(seed: UInt64) {
         var generator = SeededGenerator(state: seed)

@@ -120,9 +120,9 @@ public final class DocumentViewController: NSViewController {
     /// Puts the heading's line at the top of the view, below any fade, or as near to it as the end of the
     /// document allows.
     public func scroll(to item: DocumentOutline.Item) {
-        guard let location = outline.location(of: item.id) else { return }
-        primary.scrollToCharacter(location)
-        outline.choose(item.id, top: primary.currentTopLineOffset)
+        guard let heading = outline.find(item) else { return }
+        primary.scrollToCharacter(heading.location)
+        outline.choose(heading.id, top: primary.currentTopLineOffset)
     }
 
     /// Does what the Find menu asks with the text view's own find bar. That is in the pane that has the

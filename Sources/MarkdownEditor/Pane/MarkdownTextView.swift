@@ -13,6 +13,8 @@ final class MarkdownTextView: NSTextView {
     var didScrollRangeToVisible: ((NSRange) -> Void)?
 
     var appearanceDidChange: (() -> Void)?
+    /// Scrolls a page towards the end of the text, or towards its start.
+    var scrollByPage: ((_ forward: Bool) -> Void)?
     /// Gets each click first, in the coordinates of the view, and returns whether it was for something
     /// other than the text.
     var takesClick: ((CGPoint) -> Bool)?
@@ -22,6 +24,19 @@ final class MarkdownTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         guard takesClick?(convert(event.locationInWindow, from: nil)) != true else { return }
         super.mouseDown(with: event)
+    }
+
+    // AppKit pages by the whole height of the clip view, of which a toolbar and the fade cover a part.
+    override func scrollPageDown(_ sender: Any?) { scrollByPage?(true) }
+    override func scrollPageUp(_ sender: Any?) { scrollByPage?(false) }
+
+    // Where there is no caret, these only scroll too.
+    override func pageDown(_ sender: Any?) {
+        if isEditable { super.pageDown(sender) } else { scrollByPage?(true) }
+    }
+
+    override func pageUp(_ sender: Any?) {
+        if isEditable { super.pageUp(sender) } else { scrollByPage?(false) }
     }
 
     override func performTextFinderAction(_ sender: Any?) {

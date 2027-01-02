@@ -13,6 +13,8 @@ final class DocumentScroller: NSScroller {
     var position: (() -> Position?)?
     /// Called with the value the user moves the knob to.
     var onMove: ((Double) -> Void)?
+    /// Called for a click beside the knob that asks for a page.
+    var onPage: ((_ forward: Bool) -> Void)?
 
     private var isDragging = false
     /// What was last asked for, by the user or by the scroll view.
@@ -55,6 +57,9 @@ final class DocumentScroller: NSScroller {
                 // The scroll view has set its own idea of the value meanwhile.
                 doubleValue = value
             }
+            return true
+        case .incrementPage, .decrementPage:
+            onPage?(hitPart == .incrementPage)
             return true
         default:
             return super.sendAction(action, to: target)

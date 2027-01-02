@@ -8,6 +8,8 @@ struct FolderListing {
     }
 
     let entries: [FolderTree.Entry]
+    /// Why the folder could not be listed, in the system's words. There are no entries then.
+    let problem: String?
     private let items: Set<Item>
 
     private static let keys: Set<URLResourceKey> = [.isDirectoryKey, .isPackageKey, .isSymbolicLinkKey]
@@ -24,11 +26,20 @@ struct FolderListing {
     /// `previous` is handed back if the folder still holds the same, which spares putting it in order.
     init(reading folder: URL, after previous: FolderListing? = nil) {
         // A link to a folder cannot be listed itself.
-        let found = (try? FileManager.default.contentsOfDirectory(
-            at: folder.resolvingSymlinksInPath(),
-            includingPropertiesForKeys: Array(Self.keys),
-            options: .skipsHiddenFiles
-        )) ?? []
+        let listed = Result {
+            try FileManager.default.contentsOfDirectory(
+                at: folder.resolvingSymlinksInPath(),
+                includingPropertiesForKeys: Array(Self.keys),
+                options: .skipsHiddenFiles
+            )
+        }
+        let found: [URL]
+        switch listed {
+        case .success(let urls):
+            (found, problem) = (urls, nil)
+        case .failure(let error):
+            (found, problem) = ([], error.localizedDescription)
+        }
         let items = Set(found.map { Item(name: $0.lastPathComponent, isFolder: Self.isFolder($0)) })
         self.items = items
 

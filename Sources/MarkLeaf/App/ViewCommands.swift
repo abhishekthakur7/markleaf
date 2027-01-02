@@ -31,6 +31,7 @@ struct ViewCommands: Commands {
                     withAnimation { settings.showsSidebar.toggle() }
                 }
                 .keyboardShortcut("s", modifiers: [.command, .control])
+                .disabled(!settings.design.hasSidebar && session.leavesNoMargin)
                 Divider()
             }
         }

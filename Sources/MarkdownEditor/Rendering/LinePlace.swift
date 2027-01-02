@@ -99,11 +99,11 @@ struct LinePlace {
     }
 
     /// The bars beside the line of the quotes it is in.
-    func quoteBars(in theme: Theme, outset: CGFloat) -> [Decoration.BarPart] {
+    func quoteBars(in theme: Theme, fit: PageFit) -> [Decoration.BarPart] {
         let depth = block?.quoteDepth ?? quoteMarkers(onLineAt: range.location)
         guard depth > 0 else { return [] }
-        let places = block.map { Nesting(of: $0, in: theme, outset: outset).quoteBars }
-            ?? barPlaces(outsideBlocks: depth, in: theme, outset: outset)
+        let places = block.map { Nesting(of: $0, in: theme, fit: fit).quoteBars }
+            ?? barPlaces(outsideBlocks: depth, in: theme, fit: fit)
         let above = quotesSharedWithLineAbove
         let below = quotesSharedWithLineBelow
         return places.enumerated().map { quote, x in
@@ -111,13 +111,13 @@ struct LinePlace {
         }
     }
 
-    private func barPlaces(outsideBlocks depth: Int, in theme: Theme, outset: CGFloat) -> [CGFloat] {
+    private func barPlaces(outsideBlocks depth: Int, in theme: Theme, fit: PageFit) -> [CGFloat] {
         var places = quoteNeighbour.map {
-            Array(Nesting(of: blocks[$0.index], in: theme, outset: outset).quoteBars.prefix(min($0.shared, depth)))
+            Array(Nesting(of: blocks[$0.index], in: theme, fit: fit).quoteBars.prefix(min($0.shared, depth)))
         } ?? []
         // Quotes that no block is in are nested one just inside the other.
         while places.count < depth {
-            places.append(places.last.map { $0 + theme.quoteBar.indent } ?? 0)
+            places.append(places.last.map { min($0 + theme.quoteBar.indent, fit.deepestIndent) } ?? 0)
         }
         return places
     }

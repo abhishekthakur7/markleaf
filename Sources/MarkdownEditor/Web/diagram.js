@@ -31,6 +31,10 @@ async function renderMermaid(source, configuration) {
   const box = element.viewBox.baseVal;
   const width = Math.ceil(box.width);
   const height = Math.ceil(box.height);
+  // A header line alone draws nothing, and `info` has no viewBox. WebKit never answers when asked
+  // for a PDF of no size.
+  const content = element.getBBox();
+  if (!(width && height && content.width && content.height)) return null;
   element.setAttribute("width", width);
   element.setAttribute("height", height);
   element.style.maxWidth = "none";

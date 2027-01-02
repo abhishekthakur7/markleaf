@@ -84,6 +84,24 @@ private func lineStarts(of text: String) -> [(offset: Int, line: Substring)] {
         }
     }
 
+    @Test func textNestedDeeperThanTheColumnIsWideKeepsRoomToBeRead() async throws {
+        let text = (0..<18).map { String(repeating: "  ", count: $0) + "- item \($0) with a few words" }
+            .joined(separator: "\n")
+        var style = DocumentStyle(design: .native)
+        style.textSize = 18
+        let document = await openDocument(text, style: style, width: 480)
+        let items = lineStarts(of: text)
+        for (offset, line) in items {
+            #expect(try #require(document.textFrame(ofLineAt: offset)).width > 40, "\(line)")
+            #expect(document.height(ofLineAt: offset) < 150, "\(line)")
+        }
+
+        // With room for it, each level is further in than the one above.
+        document.resizeWindow(width: 1200, height: 600)
+        let starts = try items.map { try #require(document.textFrame(ofLineAt: $0.offset)).minX }
+        #expect(zip(starts, starts.dropFirst()).allSatisfy(<))
+    }
+
     @Test(arguments: [">\n> text\n>\n> text", "> text\n>\n> text\n>\n\nNext", "> text\n>\n> text\n>"])
     func anEmptyLineAtAQuotesEdgeIsAsTallAsOneInsideIt(text: String) async {
         let document = await openDocument(text)

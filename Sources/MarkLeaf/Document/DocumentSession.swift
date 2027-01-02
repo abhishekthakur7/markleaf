@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import MarkdownEditor
 import Observation
@@ -68,10 +69,12 @@ final class DocumentSession {
     @ObservationIgnored private var savesMade = 0
     @ObservationIgnored private var requestedURL: URL?
     @ObservationIgnored private var opening: Task<Void, Never>?
+    /// Whether the file asked for last could not be read, and what is shown is not it.
+    @ObservationIgnored private(set) var didNotArrive = false
+    @ObservationIgnored private var undoing: AnyCancellable?
     /// The read `opening` is waiting for. Finishing it ends the wait, and what is read is dropped.
     @ObservationIgnored private var awaitedRead: AsyncStream<Result<Contents, any Error>>.Continuation?
-    /// Set while the document is being taken away. The text on screen may then be the next file's
-    /// while `fileURL` still names the last one.
+    /// Set while the document is being taken away, and cannot be set to editing.
     @ObservationIgnored private var isReplacing = false
 
     init(
@@ -89,6 +92,18 @@ final class DocumentSession {
             changes = .unsaved(overGivenUp: changes.holdsGivenUpEdits)
             onEdit()
         }
+        let history = documentController.undoManager
+        undoing = NotificationCenter.default.publisher(for: .NSUndoManagerDidUndoChange, object: history)
+            .merge(with: NotificationCenter.default.publisher(for: .NSUndoManagerDidRedoChange, object: history))
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.noticeSavedText() }
+            }
+    }
+
+    /// Undo and redo can bring back the text the file holds.
+    private func noticeSavedText() {
+        guard hasUnsavedChanges, let file, file.holds(documentController.text) else { return }
+        changes = .none
     }
 
     private var file: DocumentFile? {
@@ -109,6 +124,9 @@ final class DocumentSession {
 
     /// The name of the file shown, or while there is none, of the one on its way.
     var name: String? { (fileURL ?? pendingOpen?.url)?.lastPathComponent }
+
+    /// Ends when no file is left on its way, or nil if none is.
+    var arrival: Task<Void, Never>? { pendingOpen == nil ? nil : opening }
 
     /// Whether there is neither a file here nor one on its way.
     var isEmpty: Bool { targetURL == nil }
@@ -150,6 +168,7 @@ final class DocumentSession {
     @discardableResult
     func request(_ url: URL) -> Task<Void, Never> {
         requestedURL = url
+        didNotArrive = false
         awaitedRead?.finish()
         pendingOpen = (url, pendingOpen?.isSlow ?? false)
         if let opening { return opening }
@@ -266,6 +285,7 @@ final class DocumentSession {
                 await closeDocument()
             }
             errorMessage = error.localizedDescription
+            didNotArrive = fileURL.map { !DocumentFile.isSameFile($0, url) } ?? true
             return
         }
         // A file asked for while it is on screen stays as the reader has it.
@@ -302,8 +322,10 @@ final class DocumentSession {
     private func takeDocumentAway(_ replace: () async -> Void) async -> Bool {
         isReplacing = true
         defer { isReplacing = false }
+        let savesBefore = savesMade
         await documentController.setPresentation(.reading)
-        guard !hasUnsavedChanges else {
+        // What was saved meanwhile may be in the file that was read to take its place.
+        guard !hasUnsavedChanges, savesMade == savesBefore else {
             await documentController.setPresentation(isEditing ? .editing : .reading)
             return false
         }
@@ -323,7 +345,7 @@ final class DocumentSession {
     }
 
     func save() {
-        guard !isReplacing, hasUnsavedChanges else { return }
+        guard hasUnsavedChanges else { return }
         _ = askingAlone(otherwise: false, write)
     }
 
@@ -332,8 +354,7 @@ final class DocumentSession {
         var accepted: DocumentFile.Hazards = []
         // The file can meet with another hazard while the question is up.
         while case let hazards = target.hazards, !hazards.isSubset(of: accepted) {
-            // The document may already be on its way out when the question is answered.
-            guard prompts.savesAnyway(target.name, despite: hazards), !isReplacing, target == file else { return false }
+            guard prompts.savesAnyway(target.name, despite: hazards), target == file else { return false }
             accepted.formUnion(hazards)
         }
         do {

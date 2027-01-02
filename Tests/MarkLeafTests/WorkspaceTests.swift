@@ -8,6 +8,10 @@ enum Keeping: CaseIterable {
     case notAtAll, doubleClickingTheFile, doubleClickingTheTab, typing
 }
 
+enum Asking: CaseIterable {
+    case opening, previewingInANewTab, previewingInThePreviewTab
+}
+
 @MainActor
 struct WorkspaceTests {
     private func names(_ workspace: Workspace) -> [String] {
@@ -136,19 +140,20 @@ struct WorkspaceTests {
         #expect(workspace.front === workspace.tabs[0])
     }
 
-    @Test(.timeLimit(.minutes(5)), arguments: [false, true])
-    func aFileThatCannotBeReadLeavesNoTabAndIsStillReported(isPreview: Bool) async throws {
+    @Test(.timeLimit(.minutes(5)), arguments: Asking.allCases)
+    func aFileThatCannotBeReadLeavesTheTabsAsTheyWereAndIsReported(_ asking: Asking) async throws {
         let desk = try Desk()
         let workspace = desk.workspace
         let a = try desk.file("a.md", "alpha"), b = try desk.file("b.md", "bravo")
         await workspace.keep(a)
-        await workspace.keep(b)
+        if asking == .previewingInThePreviewTab { await workspace.preview(b) } else { await workspace.keep(b) }
+        let preview = workspace.preview
         workspace.select(workspace.tabs[0])
         let missing = desk.folder.appendingPathComponent("missing.md")
-        if isPreview { await workspace.preview(missing) } else { await workspace.open([missing]) }
+        if asking == .opening { await workspace.open([missing]) } else { await workspace.preview(missing) }
         #expect(names(workspace) == ["a.md", "b.md"])
         #expect(workspace.front === workspace.tabs[0])
-        #expect(workspace.preview == nil)
+        #expect(workspace.preview === preview)
         #expect(workspace.errorMessage != nil)
         workspace.dismissError()
         #expect(workspace.errorMessage == nil)
@@ -256,6 +261,52 @@ struct WorkspaceTests {
         desk.answers.whileAsking = {}
         desk.answers.unsaved = .discard
         #expect(workspace.mayCloseWindow())
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func aTabWhoseFileIsAskedForWhileItIsBeingClosedStays() async throws {
+        let desk = try Desk()
+        let workspace = desk.workspace
+        let a = try desk.file("a.md", "alpha")
+        await workspace.open([a, try desk.file("b.md", "bravo")])
+        let edited = workspace.tabs[0]
+        await desk.edit(edited)
+        desk.answers.unsaved = .discard
+        var opening: Task<Void, Never>?
+        // The closures hold the desk that holds them.
+        defer { desk.answers.whileAsking = {} }
+        desk.answers.whileAsking = {
+            opening = Task { await workspace.open([a]) }
+            let deadline = Date(timeIntervalSinceNow: 10)
+            while desk.disk.reads["a.md"] == 1, Date() < deadline {
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
+            }
+        }
+        await fromTheRunLoop { _ = workspace.close(edited) }
+        try await #require(opening).value
+        #expect(names(workspace) == ["a.md", "b.md"])
+        #expect(workspace.front === edited)
+        #expect(edited.documentController.text == "alpha")
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func aTabLeftWithNothingByACancelledQuitGoes() async throws {
+        let desk = try Desk()
+        let workspace = desk.workspace
+        let a = try desk.file("a.md", "alpha")
+        await workspace.open([a, try desk.file("b.md", "bravo")])
+        for tab in workspace.tabs {
+            await desk.edit(tab)
+        }
+        try FileManager.default.removeItem(at: a)
+        // The closures hold the desk that holds them.
+        defer { desk.answers.whileAsking = {} }
+        desk.answers.whileAsking = { desk.answers.unsaved = desk.answers.asked.count == 1 ? .discard : .cancel }
+        #expect(!workspace.mayCloseWindow())
+        try await wait { workspace.tabs.count == 1 }
+        #expect(names(workspace) == ["b.md"])
+        #expect(workspace.front === workspace.tabs[0])
+        #expect(workspace.errorMessage != nil)
     }
 
     @Test(.timeLimit(.minutes(5)))

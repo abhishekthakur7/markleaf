@@ -80,7 +80,7 @@ final class MarkdownPane: NSObject {
 
     var topFadeHeight: CGFloat {
         get { scrollView.topFadeHeight }
-        set { scrollView.topFadeHeight = newValue }
+        set { viewport.keepPlaceThroughReflow { scrollView.topFadeHeight = newValue } }
     }
 
     /// How far the column of text would be from the sides of the view, if it were `width` wide.
@@ -205,7 +205,7 @@ final class MarkdownPane: NSObject {
         viewport.restyle {
             styler.style = newStyle
             applyTheme()
-            styler.outset = updateInsets()
+            styler.fit = updateInsets()
             invalidateDisplay()
         }
     }
@@ -337,20 +337,22 @@ final class MarkdownPane: NSObject {
     /// Code, tables and pictures reach past the column only where there is room for all of it, as
     /// where the column is on the page is part of how each line is rendered.
     private func fitToWidth() {
-        let outset = updateInsets()
-        guard outset != styler.outset else { return }
-        styler.outset = outset
+        let fit = updateInsets()
+        guard fit != styler.fit else { return }
+        styler.fit = fit
         invalidateDisplay()
     }
 
-    /// Returns how far the column of text is from the sides of the page.
-    private func updateInsets() -> CGFloat {
+    /// Returns how the text fits the page as it is now.
+    private func updateInsets() -> PageFit {
         let measures = styler.theme.measures(of: mode.kind)
-        let page = PageLayout(width: viewport.openRect.width, measures: measures, isSource: mode == .source)
+        let width = viewport.openRect.width
+        let page = PageLayout(width: width, measures: measures, isSource: mode == .source)
         if textView.textContainerInset != page.inset {
             textView.textContainerInset = page.inset
         }
-        return page.outset
+        let column = width - 2 * (page.inset.width + page.outset)
+        return PageFit(outset: page.outset, column: column, theme: styler.theme)
     }
 
     /// Checks or unchecks the task whose checkbox is at `point`, if one is and the text can be edited.
@@ -484,6 +486,8 @@ extension MarkdownPane: @preconcurrency NSTextStorageDelegate {
         guard editedMask.contains(.editedCharacters) else { return }
         let replaced = NSRange(location: editedRange.location, length: editedRange.length - delta)
         let change = TextChange(range: replaced, newLength: editedRange.length)
+        // Several edits can be made before they are drawn, as when one step of undo holds them.
+        pendingInvalidation = pendingInvalidation.map(change.newRange(of:))
         // Parsed first, so that the new lines are estimated from the parse of them.
         let update = !isApplyingExternalChange && mode == .live ? parse.follow(change) : nil
         viewport.textDidChange(change)

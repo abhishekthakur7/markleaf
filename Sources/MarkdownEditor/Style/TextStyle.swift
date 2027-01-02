@@ -93,6 +93,11 @@ struct TextStyle {
         return sample.size(withAttributes: [.font: font, .kern: tracking]).width / CGFloat(sample.length)
     }
 
+    /// Of an ideograph, which a face without one takes from another that has.
+    var wideCharacterWidth: CGFloat {
+        ("国" as NSString).size(withAttributes: [.font: font, .kern: tracking]).width
+    }
+
     private static let sample = """
         A weather station is a small project with a long tail. The hardware takes a weekend. Trusting the numbers \
         takes a season, because every sensor lies a little and each one lies in its own way.

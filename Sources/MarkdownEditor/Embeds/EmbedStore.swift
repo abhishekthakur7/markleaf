@@ -67,7 +67,10 @@ final class EmbedStore {
     /// How tall a line of `block` is taken to be before it is laid out, or `nil` when the block is not
     /// one to embed. The attachment stands on the block's first line, and the others take no room.
     func estimatedHeight(of block: Block, beginsBlock: Bool, in theme: Theme, pageWidth: CGFloat) -> CGFloat? {
-        guard let provider = provider(for: block) else { return nil }
+        // One that is shown as source takes the room of its text.
+        guard let provider = provider(for: block),
+              entry(startingAt: block.range.location)?.attachment.isUnavailable != true
+        else { return nil }
         return beginsBlock ? provider.estimatedHeight(of: block, in: theme, pageWidth: pageWidth) : 0
     }
 
@@ -121,11 +124,14 @@ final class EmbedStore {
 
     /// The attachment to display for the block starting at `location`, if it has one that is usable.
     func attachment(forBlockAt location: Int) -> EmbedAttachment? {
+        guard let attachment = entry(startingAt: location)?.attachment, !attachment.isUnavailable else { return nil }
+        attachment.prepare(in: look)
+        return attachment
+    }
+
+    private func entry(startingAt location: Int) -> Entry? {
         let index = firstEntry(startingAtOrAfter: location)
-        guard index < entries.count, entries[index].range.location == location, !entries[index].attachment.isUnavailable
-        else { return nil }
-        entries[index].attachment.prepare(in: look)
-        return entries[index].attachment
+        return index < entries.count && entries[index].range.location == location ? entries[index] : nil
     }
 
     private func firstEntry(startingAtOrAfter location: Int) -> Int {

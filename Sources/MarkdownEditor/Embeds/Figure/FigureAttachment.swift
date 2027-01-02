@@ -4,9 +4,9 @@ import AppKit
 ///
 /// Subclasses give the picture through `makeHeldPicture(of:)` and `pictureSize(fitting:)`, show it in a
 /// view of their own through `makePictureView`, and call `pictureIsMissing` from `loadPicture()` or
-/// later when there is none to show, which puts a notice in its place. Once the file has changed, the
-/// notice coming into view has `loadPicture()` called again. One that only learns the size later calls
-/// `pictureIsMeasured` then.
+/// later when there is none to show, which puts a notice in its place. While the notice is in view,
+/// `loadPicture()` is called again once the file has changed, and the notice stays until
+/// `pictureIsMeasured` is called. One that only learns the size later calls that then too.
 class FigureAttachment: EmbedAttachment {
     let alternativeText: String
     let url: URL?
@@ -16,7 +16,7 @@ class FigureAttachment: EmbedAttachment {
     private var caption: Caption?
     /// Why there is no picture to show, and the state of the file that none was to be had from.
     private var missing: (isBeingDownloaded: Bool, version: ImageCache.FileVersion?)?
-    private var isMissing: Bool { missing != nil }
+    var isMissing: Bool { missing != nil }
     private var notice: String? {
         missing.map { $0.isBeingDownloaded ? "Downloading \(name ?? "this picture")…" : failureNotice }
     }
@@ -110,7 +110,9 @@ class FigureAttachment: EmbedAttachment {
     @MainActor private func loadAgainIfChanged() {
         guard isMissing, !isCheckingFile, let url, url.isFileURL else { return }
         isCheckingFile = true
-        FileRead.start(of: url, ImageCache.FileVersion.init) { [weak self] version in
+        // Asked again and again, so the main thread does not wait for the answer.
+        Task { [weak self] in
+            let version = await FileRead.value(of: url, ImageCache.FileVersion.init)
             self?.isCheckingFile = false
             self?.loadAgain(unlessIn: version)
         }
@@ -118,12 +120,8 @@ class FigureAttachment: EmbedAttachment {
 
     @MainActor private func loadAgain(unlessIn version: ImageCache.FileVersion) {
         guard let former = missing, version != former.version else { return }
-        missing = nil
-        isLoaded = false
-        load()
-        if missing?.isBeingDownloaded != former.isBeingDownloaded {
-            onChange?()
-        }
+        missing?.version = version
+        loadPicture()
     }
 
     @MainActor final override func lookDidChange(to look: EmbedLook) {
@@ -138,8 +136,8 @@ class FigureAttachment: EmbedAttachment {
 
     @MainActor final override func makeView() -> NSView? {
         guard let look else { return nil }
-        let picture: NSView = if let missing, let notice {
-            MissingPictureView(notice: notice, theme: look.theme, isAwaited: missing.isBeingDownloaded) { [weak self] in
+        let picture: NSView = if let notice {
+            MissingPictureView(notice: notice, theme: look.theme, isWatched: url?.isFileURL == true) { [weak self] in
                 self?.loadAgainIfChanged()
             }
         } else {

@@ -82,6 +82,25 @@ struct FolderTreeTests {
         #expect(listed(tree) == rows)
     }
 
+    @Test func aFolderThatCannotBeListedIsToldFromAnEmptyOne() throws {
+        let folder = try Folder("tree/empty/", "tree/locked/a.md")
+        let root = folder.url.appending(component: "tree")
+        let locked = root.appending(component: "locked").path
+        #expect(chmod(locked, 0) == 0)
+        defer { _ = chmod(locked, 0o755) }
+        let tree = FolderTree(root: root)
+        try toggle("empty", in: tree)
+        try toggle("locked", in: tree)
+        #expect(tree.rows.map { $0.problem != nil } == [false, true])
+        #expect(tree.problem == nil)
+
+        _ = chmod(locked, 0o755)
+        try FileManager.default.removeItem(at: root)
+        tree.refresh()
+        #expect(tree.rows.isEmpty)
+        #expect(tree.problem != nil)
+    }
+
     @Test func refreshFollowsTheDiskAndKeepsWhatIsUnfolded() throws {
         let folder = try Folder("a/old.md", "gone/x.md")
         let tree = FolderTree(root: folder.url)

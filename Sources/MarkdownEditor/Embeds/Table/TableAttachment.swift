@@ -6,6 +6,7 @@ final class TableAttachment: EmbedAttachment {
     /// Made when first asked for, as measuring text is too slow to do for every table in a long
     /// document up front.
     private var layout: TableLayout?
+    private var theme: Theme?
 
     init(content: TableContent) {
         self.content = content
@@ -13,6 +14,10 @@ final class TableAttachment: EmbedAttachment {
     }
 
     @MainActor override func lookDidChange(to look: EmbedLook) {
+        // The colours of a theme follow light and dark by themselves, so only another theme calls for
+        // another layout.
+        guard look.theme !== theme else { return }
+        theme = look.theme
         layout = TableLayout(content: content, style: look.theme.table)
     }
 

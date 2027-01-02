@@ -1,11 +1,12 @@
-import Foundation
+import AppKit
 import IOSurface
 
 /// The picture of a file, held for as long as someone asks for it and no longer.
 ///
-/// `load` gives the picture of the file as it is, by way of `ImageCache`.
+/// `load` gives the picture of the file as it is, by way of `ImageCache`. The file is looked at again
+/// when the window that shows the picture becomes key, as the reader may be back from replacing it.
 @MainActor
-final class HeldPicture {
+final class HeldPicture: NSObject {
     /// Gives a picture that is sharp at `width` pixels.
     typealias Load = @MainActor (URL, _ width: CGFloat) async -> ImageCache.Picture?
     typealias Report = (ImageCache.FileVersion) -> Void
@@ -22,6 +23,11 @@ final class HeldPicture {
     private var sharpWidth: CGFloat = 0
     /// Of the picture that was last given out, or that was noted.
     private var version: ImageCache.FileVersion?
+    /// The one that shows the picture, or last did.
+    private weak var window: NSWindow?
+    /// Whether the file may have changed since it was last looked at.
+    private var isUnchecked = false
+    private var wantedWidth: CGFloat { holders.values.reduce(0) { max($0, $1.width) } }
 
     /// `onFailure` is given the state the file was in when it was asked for.
     init(
@@ -31,6 +37,7 @@ final class HeldPicture {
         self.load = load
         self.onFailure = onFailure
         self.onNewVersion = onNewVersion
+        super.init()
     }
 
     /// Call with the state of the file that anything read from it which has to suit the picture was
@@ -52,10 +59,12 @@ final class HeldPicture {
         for holder: AnyObject, width: CGFloat, onArrival: @escaping (IOSurface) -> Void = { _ in }
     ) -> IOSurface? {
         holders[ObjectIdentifier(holder)] = (width, onArrival)
-        let wanted = holders.values.reduce(0) { max($0, $1.width) }
+        if let shown = (holder as? NSView)?.window, shown !== window {
+            watch(shown)
+        }
         // A view made anew, as on entering editing, shows what the last one did for as long as that
-        // is kept, whatever has happened to the file since.
-        if image == nil || sharpWidth < wanted {
+        // is kept, even if the file has changed since.
+        if image == nil || sharpWidth < wantedWidth {
             if version == nil {
                 // Without an answer at once there is nothing to look up, and loading finds out.
                 FileRead.start(of: url, ImageCache.FileVersion.init) { [weak self] in
@@ -68,9 +77,7 @@ final class HeldPicture {
                 sharpWidth = cached.sharpWidth
             }
         }
-        if wanted > 0, image == nil || sharpWidth < wanted, loading.map({ $0.width < wanted }) ?? true {
-            startLoading(sharpAt: wanted)
-        }
+        loadIfNeeded()
         return image
     }
 
@@ -84,16 +91,52 @@ final class HeldPicture {
         sharpWidth = 0
     }
 
+    /// What was loaded before `shown` first showed the picture can be from any time back.
+    private func watch(_ shown: NSWindow) {
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSWindow.didBecomeKeyNotification, object: nil)
+        center.addObserver(
+            self, selector: #selector(lookAgain), name: NSWindow.didBecomeKeyNotification, object: shown
+        )
+        window = shown
+        isUnchecked = true
+    }
+
+    @objc private func lookAgain() {
+        isUnchecked = true
+        loadIfNeeded()
+    }
+
+    private func loadIfNeeded() {
+        let wanted = wantedWidth
+        if wanted > 0, isUnchecked || image == nil || sharpWidth < wanted, loading.map({ $0.width < wanted }) ?? true {
+            startLoading(sharpAt: wanted)
+        }
+    }
+
     private func startLoading(sharpAt width: CGFloat) {
         loading?.task.cancel()
+        isUnchecked = false
         loading = (width, Task { [weak self, url, load] in
-            let requested = await FileRead.value(of: url, ImageCache.FileVersion.init)
+            var requested = await FileRead.value(of: url, ImageCache.FileVersion.init)
             guard !Task.isCancelled else { return }
+            if let self, image != nil, sharpWidth >= width, version == requested {
+                loading = nil
+                return
+            }
             if let failure = self?.failure, failure.version == requested, failure.width >= width {
                 self?.loading = nil
                 return
             }
-            let loaded = await load(url, width)
+            var loaded = await load(url, width)
+            // Reading a file can change it, as it does one in iCloud, which is downloaded by being read.
+            if loaded == nil, !Task.isCancelled {
+                let current = await FileRead.value(of: url, ImageCache.FileVersion.init)
+                if current != requested, !Task.isCancelled {
+                    requested = current
+                    loaded = await load(url, width)
+                }
+            }
             guard let self, !Task.isCancelled else { return }
             loading = nil
             guard let loaded else {

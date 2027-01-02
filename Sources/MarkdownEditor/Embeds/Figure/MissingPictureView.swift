@@ -4,16 +4,16 @@ import AppKit
 final class MissingPictureView: NSView {
     private let notice: String
     private let theme: Theme
-    private let isAwaited: Bool
+    private let isWatched: Bool
     private let onAppear: @MainActor () -> Void
     private var appearing: Task<Void, Never>?
 
-    /// `onAppear` is called when the view comes into a window, and for a picture that is on its way,
-    /// from then on every second that it stays there.
-    init(notice: String, theme: Theme, isAwaited: Bool, onAppear: @escaping @MainActor () -> Void) {
+    /// `onAppear` is called when the view comes into a window, and if the picture is watched for, from
+    /// then on every second that it stays there.
+    init(notice: String, theme: Theme, isWatched: Bool, onAppear: @escaping @MainActor () -> Void) {
         self.notice = notice
         self.theme = theme
-        self.isAwaited = isAwaited
+        self.isWatched = isWatched
         self.onAppear = onAppear
         super.init(frame: .zero)
     }
@@ -30,13 +30,13 @@ final class MissingPictureView: NSView {
         appearing?.cancel()
         guard window != nil else { return }
         // Views are put in place during layout, when TextKit must not be told that a line changed.
-        appearing = Task { [isAwaited, onAppear] in
+        appearing = Task { [isWatched, onAppear] in
             repeat {
                 onAppear()
-                if isAwaited {
+                if isWatched {
                     try? await Task.sleep(for: .seconds(1))
                 }
-            } while isAwaited && !Task.isCancelled
+            } while isWatched && !Task.isCancelled
         }
     }
 

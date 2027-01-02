@@ -37,7 +37,11 @@ final class MarginFileTable: SectionTableView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        used()
+        // A second click comes after the first has brought its file to the front, which is still to be
+        // shown if the list loses height for it.
+        if event.clickCount == 1 {
+            used()
+        }
         isKeyboardDriven = false
         super.mouseDown(with: event)
     }

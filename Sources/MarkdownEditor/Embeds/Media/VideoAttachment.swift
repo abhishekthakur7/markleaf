@@ -15,7 +15,8 @@ final class VideoAttachment: FigureAttachment {
             }
             return poster
         } onFailure: { [weak self] in
-            self?.noPoster(of: url, in: $0)
+            // A video with no poster is only broken if it cannot be played either.
+            self?.checkPlayable(url, in: $0)
         }
     }
 
@@ -24,6 +25,9 @@ final class VideoAttachment: FigureAttachment {
         FileRead.start(of: url, { (version: ImageCache.FileVersion($0), mayBeRead: $0.mayBeRead) }) { [weak self] in
             if !$0.mayBeRead {
                 self?.pictureIsMissing(in: $0.version)
+            } else if self?.isMissing == true {
+                // The file that was waited for can still be on its way.
+                self?.checkPlayable(url, in: $0.version)
             }
         }
     }
@@ -49,14 +53,15 @@ final class VideoAttachment: FigureAttachment {
         )
     }
 
-    /// A video with no poster is only broken if it cannot be played either.
-    @MainActor private func noPoster(of url: URL, in version: ImageCache.FileVersion) {
+    @MainActor private func checkPlayable(_ url: URL, in version: ImageCache.FileVersion) {
         Task {
             // A stream can play although no frame of it can be had, and so can a file of sound alone.
             let isPlayable = (try? await FileRead.value(of: url) { Self.asset(at: $0) }?.load(.isPlayable)) == true
             if url.isFileURL {
                 if !isPlayable {
                     pictureIsMissing(in: version)
+                } else if isMissing {
+                    pictureIsMeasured()
                 }
             } else if isUnplayable != !isPlayable {
                 isUnplayable = !isPlayable

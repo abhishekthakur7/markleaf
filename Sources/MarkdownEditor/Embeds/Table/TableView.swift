@@ -1,4 +1,5 @@
 import AppKit
+import MarkdownCore
 
 final class TableView: NSView {
     private let layout: TableLayout
@@ -28,8 +29,13 @@ final class TableView: NSView {
             ).fill(using: .sourceOver)
         }
 
-        var y: CGFloat = 0
-        for (row, cells) in layout.rows.enumerated() {
+        // Only the rows to be redrawn, as a table can be thousands of them long. Text can reach a little out
+        // of its row, so one more is drawn on each side.
+        let first = max(measurement.rowBottoms.partitioningIndex { $0 > dirtyRect.minY } - 1, 0)
+        var y = first > 0 ? measurement.rowBottoms[first - 1] : 0
+        for row in first..<layout.rows.count {
+            let cells = layout.rows[row]
+            let isPast = y >= dirtyRect.maxY
             let height = measurement.rowHeights[row]
             let text = row == 0 ? style.header : style.cell
             let padding = style.padding(ofRow: row - 1, of: lastRow)
@@ -37,7 +43,7 @@ final class TableView: NSView {
             var x: CGFloat = 0
             for (column, cell) in cells.enumerated() {
                 let width = measurement.columnWidths[column]
-                let gap = TableLayout.gap(before: column, style)
+                let gap = measurement.gap(before: column)
                 // Headers that take fewer lines than others stand at the bottom, by their column.
                 let space = row == 0
                     ? height - padding.top - padding.bottom - TableLayout.height(of: cell, in: width - gap)
@@ -53,6 +59,7 @@ final class TableView: NSView {
             if row < lastRow || row == 0 {
                 draw(row == 0 ? style.headerLine : style.rowLine, bottom: y)
             }
+            if isPast { break }
         }
         if let frame = style.frame {
             draw(frame, bottom: frame.width)

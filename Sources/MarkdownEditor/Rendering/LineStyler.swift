@@ -8,8 +8,7 @@ final class LineStyler {
     /// What stands in for embed blocks. The pane feeds it the content; its look is set from here.
     let embeds: EmbedStore
     private(set) var theme: Theme
-    /// How far the column of text is from the sides of the page.
-    var outset: CGFloat
+    var fit: PageFit
     private var heightEstimate: HeightEstimate
     private let highlighter = CodeHighlighter()
     private var fencedLines = FencedLines()
@@ -31,7 +30,7 @@ final class LineStyler {
     init(style: DocumentStyle, isDark: Bool, youTube: YouTubeAccess) {
         let theme = Theme(style)
         self.theme = theme
-        outset = theme.preferredOutset
+        fit = PageFit(outset: theme.preferredOutset)
         embeds = EmbedStore(look: EmbedLook(theme: theme, isDark: isDark), youTube: youTube)
         heightEstimate = HeightEstimate(theme: theme, embeds: embeds)
     }
@@ -59,7 +58,7 @@ final class LineStyler {
         // Only a line that would pass for a heading is asked about, which spares reading what is above others.
         let isFencedSource = mode == .source && line.hasPrefix("#")
             && fencedLines.contains(lineAt: range.location, in: text)
-        let paragraph = ParagraphRenderer(theme: theme, outset: outset).render(ParagraphRenderer.Request(
+        let paragraph = ParagraphRenderer(theme: theme, fit: fit).render(ParagraphRenderer.Request(
             text: line,
             place: place,
             mode: mode,
@@ -72,7 +71,7 @@ final class LineStyler {
         // A quote's bar ends at the last line that has any height, as if that were the last of the block.
         let rest = NSRange(location: range.location, length: block.range.upperBound - range.location)
         var decoration = paragraph.decoration
-        decoration.quoteBars = LinePlace(range: rest, of: text, parsedAs: document).quoteBars(in: theme, outset: outset)
+        decoration.quoteBars = LinePlace(range: rest, of: text, parsedAs: document).quoteBars(in: theme, fit: fit)
         return StyledParagraph(attributedString: paragraph.attributedString, decoration: decoration)
     }
 
@@ -97,6 +96,6 @@ final class LineStyler {
     func estimatedLines(
         in range: NSRange, of text: NSString, parsedAs document: ParsedDocument, mode: EditorMode, width: CGFloat
     ) -> [LineHeights.Line] {
-        heightEstimate.lines(in: range, of: text, shownAs: mode, parsedAs: document, width: width, outset: outset)
+        heightEstimate.lines(in: range, of: text, shownAs: mode, parsedAs: document, width: width, fit: fit)
     }
 }

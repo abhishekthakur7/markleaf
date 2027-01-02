@@ -74,6 +74,20 @@ private func items(of text: String) -> [DocumentOutline.Item] {
 
     // MARK: Position
 
+    /// A list of sections is redrawn a moment after headings come or go, and can be clicked before.
+    @Test(arguments: [(NSRange(location: 0, length: 0), "## New\n\n"), (NSRange(location: 0, length: 9), "")])
+    func goingToAHeadingListedBeforeOthersCameOrWentGoesToIt(range: NSRange, replacement: String) async throws {
+        let text = (1...12).map { "## Part \($0)\n\n" + String(repeating: "Some text.\n\n", count: 20) }.joined()
+        let document = await openDocument(text, mode: .live)
+        let listed = document.controller.outline.items[5]
+
+        document.controller.primary.textView.insertText(replacement, replacementRange: range)
+        document.controller.scroll(to: listed)
+        try await document.settle()
+
+        #expect(document.topCharacterOffset == offset(of: "## Part 6\n", in: document.controller.text))
+    }
+
     @Test(arguments: [EditorMode.read, .source])
     func theCurrentItemFollowsScrolling(mode: EditorMode) async {
         let document = await openDocument("Before.\n\n" + Self.longText, mode: mode)

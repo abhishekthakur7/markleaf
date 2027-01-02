@@ -1,10 +1,21 @@
 import MarkdownEditor
 import SwiftUI
 
+extension DocumentSession {
+    /// A long document is edited as source beside its preview, which leaves the page's margin no room in
+    /// a window of any width. Putting the margin's lists away or bringing them back would then not show.
+    var leavesNoMargin: Bool {
+        documentController.leadingMargin(forWidth: 100_000) == 0
+    }
+}
+
 /// What the page's left margin holds: the folder's files, if a folder is open, above the contents of
 /// the file in front, each under a rule and a heading of its own. With no folder there are the contents
 /// alone. A margin too narrow for the lists gets small marks that open into them under the pointer, and
 /// one too narrow for those, or put away, opens them when the pointer comes to the window's edge.
+///
+/// The lists are one view wherever they are, and stay when there is nothing to see of them, so that
+/// they keep their place and the keyboard.
 struct MarginContents: View {
     let model: AppModel
     /// Of the file in front.
@@ -14,12 +25,30 @@ struct MarginContents: View {
     let isPointerAtEdge: Bool
 
     @State private var isOpen = false
-    /// Whether the front tab is empty, a moment late when a file arrives.
-    @State private var isPageEmpty: Bool?
+    /// Whether a section was chosen from the card the window's edge opened, which closes it.
+    @State private var isEdgeSpent = false
+    /// What the margin goes by instead of the front file, just after a file was asked for from the list.
+    @State private var held: Front?
+    @State private var holds = 0
     @State private var filesHeight: CGFloat = 0
     @State private var contentsHeight: CGFloat = 0
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
+
+    /// What the margin goes by of the file in front.
+    private struct Front {
+        let isEmpty: Bool
+        /// The page's, at the leading edge.
+        let margin: CGFloat
+        let contents: Contents?
+    }
+
+    private struct Contents {
+        let sections: MarginSections
+        let entries: [MarginSections.Entry]
+        /// Of the file.
+        let name: String
+    }
 
     private enum Placement: Equatable {
         /// There is nothing to list.
@@ -37,6 +66,8 @@ struct MarginContents: View {
     private static let widthForTitles: CGFloat = 164
     private static let widthForTicks: CGFloat = 36
     private static let widestStanding: CGFloat = 250
+    /// What the message on an empty page takes of the middle of it.
+    private static let messageWidth: CGFloat = 230
     /// Between standing lists and the text.
     private static let textGap: CGFloat = 8
     private static let cardWidth: CGFloat = 230
@@ -63,84 +94,127 @@ struct MarginContents: View {
     private var folder: FolderTree? { workspace.folder }
     private var colors: PageColors { PageColors(settings.style.palette) }
 
-    private var contents: MarginSections? {
-        session.fileURL == nil || sections?.entries.isEmpty != false ? nil : sections
+    private var isPutAway: Bool {
+        // Without a folder there is no control to bring the lists back, so they are never put away.
+        folder != nil && !settings.showsSidebar
     }
 
-    private var placement: Placement {
-        if folder == nil, contents == nil { return .absent }
-        // Without a folder there is no control to bring the lists back, so they are never put away.
-        let isPutAway = folder != nil && !settings.showsSidebar
-        let margin = session.documentController.leadingMargin(forWidth: page.width)
-        // A page with nothing on it has room for the files whatever its margin. Without a folder there
-        // may be nothing here for the task that sets `isPageEmpty` to be on.
-        let isPageEmpty = session.isEmpty || folder != nil && self.isPageEmpty == true
-        if !isPutAway, margin >= Self.widthForTitles || isPageEmpty {
-            let hasOwnWidth = session.isEmpty || margin < Self.widthForTitles
-            return .standing(width: hasOwnWidth ? Self.widestStanding : min(margin - Self.textGap, Self.widestStanding))
+    private var front: Front {
+        var contents: Contents?
+        if session.fileURL != nil, let sections, !sections.entries.isEmpty {
+            contents = Contents(sections: sections, entries: sections.entries, name: session.name ?? "")
         }
-        if isOpen || isPointerAtEdge && folder != nil { return .card }
-        return !isPutAway && margin >= Self.widthForTicks ? .marks : .away
+        return Front(
+            isEmpty: session.isEmpty,
+            margin: session.documentController.leadingMargin(forWidth: page.width),
+            contents: contents
+        )
+    }
+
+    /// Keeps the margin as it is for a double click's interval, so that the second click finds the row
+    /// the first one was on: the file that arrives can give or take the contents, and the room to stand
+    /// in. The contents also stay while the file is on its way.
+    private func hold(_ front: Front) {
+        held = front
+        holds += 1
+    }
+
+    private func placement(beside front: Front) -> Placement {
+        if folder == nil, front.contents == nil { return .absent }
+        // A page with nothing on it has room for the files beside its message, whatever its margin.
+        let room = front.isEmpty ? (page.width - Self.messageWidth) / 2 : front.margin
+        if !isPutAway, room >= Self.widthForTitles {
+            return .standing(width: min(front.isEmpty ? room : room - Self.textGap, Self.widestStanding))
+        }
+        if isOpen || isPointerAtEdge && !isEdgeSpent && folder != nil { return .card }
+        return !isPutAway && front.margin >= Self.widthForTicks ? .marks : .away
     }
 
     var body: some View {
-        placed
-            .followingAfterDoubleClick(session.isEmpty, into: $isPageEmpty, onlyFrom: true)
-    }
-
-    @ViewBuilder
-    private var placed: some View {
-        let placement = placement
-        switch placement {
-        case .absent:
-            EmptyView()
-        case .standing(let width):
-            lists(isCard: false, maxHeight: page.height - (folder == nil ? Self.heightLeftAlone : Self.heightLeftWithFiles))
-                .frame(width: width)
-                .padding(.top, folder == nil ? Self.textTop : Self.standingTopWithFiles)
-        case .marks, .card, .away:
-            aside(placement)
+        let front = held ?? self.front
+        let placement = placement(beside: front)
+        ZStack {
+            if placement != .absent {
+                column(placement, front)
+            }
+        }
+        .task(id: holds) {
+            try? await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+            if !Task.isCancelled {
+                held = nil
+            }
+        }
+        .onChange(of: placement) {
+            // No exit from hovering is sure to follow.
+            if placement != .card, placement != .marks {
+                isOpen = false
+            }
+        }
+        .onChange(of: isPointerAtEdge) {
+            if !isPointerAtEdge {
+                isEdgeSpent = false
+            }
+        }
+        .onChange(of: isPutAway) {
+            // The list would go on taking the arrows out of sight.
+            if isPutAway {
+                session.documentController.takeKeyboard()
+            }
         }
     }
 
-    private func aside(_ placement: Placement) -> some View {
-        let isCard = placement == .card
-        let top = folder == nil ? Self.textTop : isCard ? Self.cardMargin : Self.marksTopWithFiles
-        // Not a Group, whose modifiers would apply to each branch: opening would count as disappearing.
+    private func column(_ placement: Placement, _ front: Front) -> some View {
+        let standingWidth: CGFloat? = if case .standing(let width) = placement { width } else { nil }
+        let isStanding = standingWidth != nil
+        let isShown = isStanding || placement == .card
+        let top = if folder == nil {
+            Self.textTop
+        } else if isStanding {
+            Self.standingTopWithFiles
+        } else {
+            placement == .card ? Self.cardMargin : Self.marksTopWithFiles
+        }
         return ZStack(alignment: .topLeading) {
-            if isCard {
-                card
-            } else if placement == .marks {
-                Button { isOpen = true } label: { marks }
+            // Out of the window rather than unseen, as its rows have tooltips and hover of their own.
+            leaf(front, standingWidth: standingWidth)
+                .frame(width: isShown ? nil : 0, height: isShown ? nil : 0, alignment: .topLeading)
+                .offset(x: isShown ? 0 : -2 * Self.cardReach)
+                .accessibilityHidden(!isShown)
+            if placement == .marks {
+                Button { isOpen = true } label: { marks(front.contents) }
                     .buttonStyle(.plain)
                     .accessibilityLabel(folder == nil ? "Show Contents" : "Show Files and Contents")
             }
         }
-        .padding(.leading, isCard && folder != nil ? Self.cardMargin : 6)
-        .onHover { isOpen = $0 }
-        // No exit from hovering is sure to follow.
-        .onDisappear { isOpen = false }
+        .padding(.leading, isStanding ? 0 : placement == .card && folder != nil ? Self.cardMargin : 6)
+        .onHover { isOpen = !isStanding && $0 }
         .padding(.top, top)
     }
 
-    private var card: some View {
-        Group {
-            if folder == nil {
-                lists(isCard: true, maxHeight: page.height - Self.heightLeftAlone)
-                    .frame(width: Self.cardWidth)
-            } else {
-                lists(isCard: true, maxHeight: page.height - Self.heightLeftByCardWithFiles)
-                    .padding(.vertical, 10)
-                    .padding(.trailing, 10)
-                    .frame(width: Self.cardWidthWithFiles)
+    /// The lists as they stand in the margin, or else as the card over the page.
+    private func leaf(_ front: Front, standingWidth: CGFloat?) -> some View {
+        let isCard = standingWidth == nil
+        let isPadded = isCard && folder != nil
+        let heightLeft = folder == nil ? Self.heightLeftAlone
+            : isCard ? Self.heightLeftByCardWithFiles : Self.heightLeftWithFiles
+        let shape = RoundedRectangle(cornerRadius: 12)
+        return lists(front, isCard: isCard, maxHeight: page.height - heightLeft)
+            .padding(.vertical, isPadded ? 10 : 0)
+            .padding(.trailing, isPadded ? 10 : 0)
+            .frame(width: standingWidth ?? (folder == nil ? Self.cardWidth : Self.cardWidthWithFiles))
+            .background {
+                if isCard {
+                    shape.fill(colors.raised(in: colorScheme)).shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+                }
             }
-        }
-        .background(colors.raised(in: colorScheme), in: .rect(cornerRadius: 12))
-        .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(colors.separator) }
-        .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
+            .overlay {
+                if isCard {
+                    shape.strokeBorder(colors.separator)
+                }
+            }
     }
 
-    private func lists(isCard: Bool, maxHeight: CGFloat) -> some View {
+    private func lists(_ front: Front, isCard: Bool, maxHeight: CGFloat) -> some View {
         MarginSplit(split: settings.sidebarSplit, gap: isCard ? 18 : 34, maxHeight: max(maxHeight, 0)) {
             if let folder {
                 MarginHeading(
@@ -148,27 +222,32 @@ struct MarginContents: View {
                     font: settings.style.bodyFont, colors: colors
                 ) { settings.showsFilesSection.toggle() }
                 .marginPart(.heading(0))
-                if settings.showsFilesSection {
-                    files(of: folder)
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { filesHeight = $0 }
-                        .marginPart(.list(0))
-                }
+                // Folded away, the list keeps its place at no height.
+                files(of: folder, front)
+                    .id(ObjectIdentifier(folder))
+                    .frame(height: settings.showsFilesSection ? nil : 0)
+                    .clipped()
+                    .accessibilityHidden(!settings.showsFilesSection)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { filesHeight = $0 }
+                    .marginPart(.list(0))
             }
-            if let contents {
+            if let contents = front.contents {
                 if folder != nil {
                     MarginHeading(
-                        title: "Contents", name: session.name ?? "", isOpen: settings.showsOutlineSection, hasRule: true,
+                        title: "Contents", name: contents.name, isOpen: settings.showsOutlineSection, hasRule: true,
                         font: settings.style.bodyFont, colors: colors
                     ) { settings.showsOutlineSection.toggle() }
                     .marginPart(.heading(1))
                 }
-                if folder == nil || settings.showsOutlineSection {
-                    list(contents)
-                        .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentsHeight = $0 }
-                        .marginPart(.list(1))
-                }
+                let isOpen = folder == nil || settings.showsOutlineSection
+                list(contents)
+                    .frame(height: isOpen ? nil : 0)
+                    .clipped()
+                    .accessibilityHidden(!isOpen)
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { contentsHeight = $0 }
+                    .marginPart(.list(1))
             }
-            if folder != nil, contents != nil, settings.showsFilesSection, settings.showsOutlineSection {
+            if folder != nil, front.contents != nil, settings.showsFilesSection, settings.showsOutlineSection {
                 MarginDivider(settings: settings, lists: (filesHeight, contentsHeight), color: colors.accent)
                     .marginPart(.divider)
             }
@@ -179,7 +258,7 @@ struct MarginContents: View {
         )
     }
 
-    private func files(of folder: FolderTree) -> some View {
+    private func files(of folder: FolderTree, _ shown: Front) -> some View {
         MarginFileList(
             files: MarginFile.rows(of: folder, in: workspace),
             front: session.targetURL,
@@ -187,31 +266,37 @@ struct MarginContents: View {
             colors: colors,
             undoTarget: session.documentController.undoTarget,
             actions: MarginFileList.Actions(
-                preview: { [workspace] url in Task { await workspace.preview(url) } },
+                preview: { [workspace] url in
+                    hold(shown)
+                    Task { await workspace.preview(url) }
+                },
                 keep: { [workspace] url in Task { await workspace.keep(url) } },
                 toggle: folder.toggle
             )
         )
     }
 
-    private func list(_ sections: MarginSections) -> some View {
+    private func list(_ contents: Contents) -> some View {
         MarginList(
-            sections: sections,
-            entries: sections.entries,
+            sections: contents.sections,
+            entries: contents.entries,
             font: settings.style.bodyFont,
             colors: colors,
             undoTarget: session.documentController.undoTarget
         ) { [controller = session.documentController] item in
+            // A held list can be of another document than the one in front, whose headings go by other ids.
+            guard contents.entries == sections?.entries else { return }
             controller.scroll(to: item)
             isOpen = false
+            isEdgeSpent = isPointerAtEdge
         }
         // The list follows the sections it was made with.
-        .id(ObjectIdentifier(sections))
+        .id(ObjectIdentifier(contents.sections))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Contents")
     }
 
-    private var marks: some View {
+    private func marks(_ contents: Contents?) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if folder != nil {
                 Image(systemName: "folder")
@@ -220,16 +305,16 @@ struct MarginContents: View {
                     .frame(height: Self.folderMarkHeight, alignment: .top)
                     .padding(.leading, Self.tickStart - 1)
             }
-            if let contents {
-                ticks(contents)
+            // No taller than the card they open, which has no sections while they are folded.
+            if let contents, folder == nil || settings.showsOutlineSection {
+                ticks(contents.sections, count: contents.entries.count)
             }
         }
         .frame(width: Self.widthForTicks, alignment: .leading)
         .contentShape(.rect)
     }
 
-    private func ticks(_ sections: MarginSections) -> some View {
-        let count = sections.entries.count
+    private func ticks(_ sections: MarginSections, count: Int) -> some View {
         let pitch: CGFloat = 27.5
         let room = page.height - Self.heightLeftAlone - (folder == nil ? 0 : Self.folderMarkHeight)
         let tall = max(min(CGFloat(count) * pitch, room), 0)

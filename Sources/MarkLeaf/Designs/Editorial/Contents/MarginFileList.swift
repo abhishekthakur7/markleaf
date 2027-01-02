@@ -99,7 +99,8 @@ struct MarginFileList: NSViewRepresentable {
         }
 
         private func revealFront() {
-            if revealsFront, let row = frontRow {
+            // At no height, that of a folded section, it would only move the row to the top.
+            if revealsFront, scrollView.bounds.height > 0, let row = frontRow {
                 tableView.scrollRowToVisible(row)
             }
         }

@@ -230,7 +230,8 @@ struct CodeLexer {
                 if region.isResumable, isOnlyComment(line[index...]) {
                     resumable = region
                 }
-                if region.kind == .literal, case .key = frame.language.colon, isColon(at: index, in: line) {
+                if region.kind == .literal, case .key = frame.language.colon,
+                   isColon(at: endOfBlanks(in: line, from: index), in: line) {
                     markLast(as: .type, in: &tokens)
                 }
                 return index
@@ -437,6 +438,10 @@ struct CodeLexer {
             }
         }
         return isCalled ? .function : language.otherWords
+    }
+
+    private func endOfBlanks(in line: Line, from start: Int) -> Int {
+        line[start...].firstIndex { !$0.isBlank } ?? line.endIndex
     }
 
     private func isColon(at index: Int, in line: Line) -> Bool {
