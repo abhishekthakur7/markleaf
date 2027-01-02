@@ -96,7 +96,8 @@ public final class DocumentViewController: NSViewController {
     }
 
     /// Replaces the document and presents it for reading. `baseURL` is the folder that relative image and video paths resolve against.
-    public func load(text: String, kind: DocumentKind = .markdown, baseURL: URL?) async {
+    /// With `keepingPlace`, `text` is a newer version of what is shown, and the reader stays where they were in it.
+    public func load(text: String, kind: DocumentKind = .markdown, baseURL: URL?, keepingPlace: Bool = false) async {
         // What is on screen is given up, though it stays there while the new text is read.
         history.removeAllActions()
         loadViewIfNeeded()
@@ -110,7 +111,12 @@ public final class DocumentViewController: NSViewController {
             // The source can be typed in until reading is presented.
             history.removeAllActions()
             let mode: EditorMode = kind == .markdown ? .read : .plain(isEditable: false)
-            primary.setContent(text: text, document: document, mode: mode, baseURL: baseURL)
+            let show = { self.primary.setContent(text: text, document: document, mode: mode, baseURL: baseURL) }
+            if keepingPlace {
+                primary.keepPlace(into: text, show)
+            } else {
+                show()
+            }
             measureLeadingPage()
             outline.replace(with: await headings.value)
             updateCurrentSection()

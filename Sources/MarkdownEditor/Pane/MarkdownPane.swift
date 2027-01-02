@@ -122,6 +122,23 @@ final class MarkdownPane: NSObject {
         applyTheme()
     }
 
+    /// Runs `replace`, which has `newer`, a later version of the text, take the place of the one shown,
+    /// and leaves the line at the top of the view and the selection as near to where they were as that
+    /// allows.
+    func keepPlace(into newer: String, _ replace: () -> Void) {
+        let old = text as NSString
+        let edit = TextEdit(turning: old as String, into: newer)
+        let selection = textView.selectedRange()
+        let start = edit.newLocation(of: selection.location, in: old, becoming: newer as NSString)
+        let end = edit.newLocation(of: selection.upperBound, in: old, becoming: newer as NSString)
+        viewport.keepPlace {
+            viewport.textWillChange(edit)
+            replace()
+            // Lines that became fewer can put the end before the start.
+            textView.setSelectedRange(NSRange(location: start, length: max(end - start, 0)))
+        }
+    }
+
     /// Replaces the document with the one `other` shows, taking over its embeds.
     func setContent(takingOver other: MarkdownPane) {
         takeEmbeds(from: other)

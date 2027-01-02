@@ -297,10 +297,12 @@ final class DocumentSession {
             return
         }
         // A file read again stays in the mode the reader has it in.
-        let staysInEditing = isEditing && fileURL.map { DocumentFile.isSameFile($0, url) } == true
+        let isReadAgain = fileURL.map { DocumentFile.isSameFile($0, url) } == true
+        let staysInEditing = isEditing && isReadAgain
         let isShown = await takeDocumentAway {
             await documentController.load(
-                text: next.text, kind: DocumentKind(fileAt: url), baseURL: url.deletingLastPathComponent()
+                text: next.text, kind: DocumentKind(fileAt: url), baseURL: url.deletingLastPathComponent(),
+                keepingPlace: isReadAgain
             )
             source = next.source
             changes = .none
