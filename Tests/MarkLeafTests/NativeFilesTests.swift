@@ -42,6 +42,11 @@ private struct ShownFiles {
         (table.view(atColumn: 0, row: row, makeIfNecessary: true) as? NSTableCellView)?.textField?.stringValue
     }
 
+    func toolTip(of name: String) -> String? {
+        (0..<rows).first { self.name(atRow: $0) == name }
+            .flatMap { table.view(atColumn: 0, row: $0, makeIfNecessary: true)?.toolTip }
+    }
+
     func click(_ name: String, times: Int = 1) throws {
         let row = try #require((0..<rows).first { self.name(atRow: $0) == name })
         for count in 1...times {
@@ -91,6 +96,17 @@ struct NativeFilesTests {
         try files.press(.carriageReturn)
         try await wait { files.desk.workspace.preview == nil }
         #expect(files.front == "a.md")
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func aFolderThatCannotBeListedSaysWhyOnItsRow() async throws {
+        let files = try await ShownFiles()
+        let sub = files.desk.folder.appendingPathComponent("sub")
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: sub.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: sub.path) }
+        try files.click("sub")
+        try await wait { files.toolTip(of: "sub") != "sub" }
+        #expect(files.toolTip(of: "sub") == files.desk.workspace.folder?.rows.first?.problem)
     }
 
     /// With room to spare, with some to share, with some tabs in the menu, and with less than one needs.

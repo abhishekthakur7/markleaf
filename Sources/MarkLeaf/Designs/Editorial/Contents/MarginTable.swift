@@ -1,6 +1,7 @@
 import AppKit
 
-final class MarginFileTable: SectionTableView {
+/// A list in the margin, which tells what the keyboard does in it from what the pointer does.
+final class MarginTable: SectionTableView {
     enum Key {
         case fold, unfold, open
     }
@@ -9,6 +10,12 @@ final class MarginFileTable: SectionTableView {
     var keyboardChanged: () -> Void = {}
     /// Called when the reader clicks, types or scrolls here.
     var used: () -> Void = {}
+    /// Whether a press on the row, -1 below them all, is dealt with there and then, so that it selects
+    /// nothing.
+    var takesPress: (Int) -> Bool = { _ in false }
+    /// Whether the last press was the second click of two that both came here.
+    private(set) var isSecondClick = false
+    private var lastPress: TimeInterval?
     /// Whether the keyboard, not the pointer, chose the selected row.
     private(set) var isKeyboardDriven = false {
         didSet {
@@ -42,8 +49,16 @@ final class MarginFileTable: SectionTableView {
         if event.clickCount == 1 {
             used()
         }
+        // The click count goes on from a click that went elsewhere, if the list has since come under it.
+        isSecondClick = event.clickCount > 1
+            && lastPress.map { event.timestamp - $0 <= NSEvent.doubleClickInterval } == true
+        lastPress = event.timestamp
         isKeyboardDriven = false
-        super.mouseDown(with: event)
+        if takesPress(row(at: convert(event.locationInWindow, from: nil))) {
+            window?.makeFirstResponder(self)
+        } else {
+            super.mouseDown(with: event)
+        }
     }
 
     override func resignFirstResponder() -> Bool {

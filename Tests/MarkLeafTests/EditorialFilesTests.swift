@@ -1,7 +1,7 @@
 import AppKit
-import MarkdownEditor
 import SwiftUI
 import Testing
+@testable import MarkdownEditor
 @testable import MarkLeaf
 
 @MainActor
@@ -29,7 +29,7 @@ struct EditorialFilesTests {
         let model = AppModel(settings: AppSettings(store: nil))
         private(set) var window: ClickWindow!
         private let host = NSHostingView(rootView: AnyView(EmptyView()))
-        private var sections: MarginSections?
+        private(set) var sections: MarginSections?
 
         init() throws {
             desk = try Desk()
@@ -55,13 +55,12 @@ struct EditorialFilesTests {
         }
 
         /// The list of the kind that is in the window, laid out as things now stand.
-        func list() -> MarginFileTable? {
-            first { _ in true }
+        func list() -> MarginTable? {
+            first { $0.delegate is MarginFileList.Coordinator }
         }
 
-        /// The contents' list, which is the plain one of the two kinds.
-        var contents: SectionTableView? {
-            first { !($0 is MarginFileTable) }
+        var contents: MarginTable? {
+            first { $0.delegate is MarginList.Coordinator }
         }
 
         private func first<Table: NSTableView>(where matches: @escaping (Table) -> Bool) -> Table? {
@@ -134,58 +133,198 @@ struct EditorialFilesTests {
         margin.show(width: 1200, isPointerAtEdge: true)
         try await wait { margin.contents.map(margin.isInTheWindow) == true }
         let contents = try #require(margin.contents)
+        let document = margin.model.workspace.front.documentController
+        margin.window.contentView?.addSubview(document.view)
         try margin.window.click(row: 3, of: contents)
         try await wait { !margin.isInTheWindow(contents) }
+        // Not with the list, which would go on taking the arrows out of sight.
+        #expect(margin.window.firstResponder === document.primary.textView)
     }
 
     @Test(.timeLimit(.minutes(5)))
-    func theFileListLooksOnAClickAndKeepsOnASecondOneOrOnReturn() throws {
-        _ = NSApplication.shared
-        var asked: [String] = []
+    func theArrowsWalkTheContentsFromAClickedSection() async throws {
+        let margin = try Margin()
+        await margin.model.workspace.open([margin.desk.folder, margin.desk.folder.appendingPathComponent("10.md")])
+        margin.show(width: 1200)
+        try await wait { (margin.contents?.numberOfRows ?? 0) == 20 }
+        let contents = try #require(margin.contents)
+        try margin.window.click(row: 3, of: contents)
+        // The list follows the section, which follows the click.
+        try await wait { margin.sections?.current == 3 && contents.selectedRow == 3 }
+        try margin.window.press(.downArrow, in: contents)
+        try await wait { margin.sections?.current == 4 }
+        try margin.window.press(.upArrow, in: contents)
+        try margin.window.press(.upArrow, in: contents)
+        try await wait { margin.sections?.current == 2 }
+    }
+
+    /// The margin's files list alone, showing a folder that is only described, and what it asks for.
+    @MainActor
+    private final class Listed {
         let list = MarginFileList.Coordinator()
-        list.actions = MarginFileList.Actions(
-            preview: { asked.append("preview \($0.lastPathComponent)") },
-            keep: { asked.append("keep \($0.lastPathComponent)") },
-            toggle: { asked.append("toggle \($0.name)") }
-        )
-        let files = ["notes/", "a.md", "b.txt"].map { name in
-            let entry = FolderTree.Entry(url: URL(filePath: "/folder/\(name)"), isFolder: name.hasSuffix("/"))
-            return MarginFile(row: FolderTree.Row(entry: entry, depth: 0, isExpanded: false), marks: FileMarks())
+        private var asked: [String] = []
+        private let window: ClickWindow
+
+        init() {
+            _ = NSApplication.shared
+            list.scrollView.frame = NSRect(x: 0, y: 0, width: 240, height: 200)
+            window = ClickWindow(holding: list.scrollView)
+            list.actions = MarginFileList.Actions(
+                preview: { [unowned self] in asked.append("preview \($0.lastPathComponent)") },
+                keep: { [unowned self] in asked.append("keep \($0.lastPathComponent)") },
+                toggle: { [unowned self] in asked.append("toggle \($0.name)") }
+            )
         }
-        let colors = PageColors(DocumentStyle(design: .editorial).palette)
-        list.scrollView.frame = NSRect(x: 0, y: 0, width: 240, height: 200)
-        let window = ClickWindow(holding: list.scrollView)
-        list.show(files, front: nil, font: .system(.serif), colors: colors)
-        let table = list.tableView
+
+        /// A name ending in a slash is a folder, unfolded if what follows lies in it. `front` names the
+        /// front tab's file, and `linked` others that lead to the same one.
+        func show(_ names: [String], front: String? = nil, linked: [String] = [], problem: String? = nil) {
+            let url = { (name: String) in URL(filePath: "/folder/\(name)") }
+            let files = names.map { name in
+                let entry = FolderTree.Entry(url: url(name), isFolder: name.hasSuffix("/"))
+                let isExpanded = entry.isFolder && names.contains { $0 != name && $0.hasPrefix(name) }
+                let row = FolderTree.Row(
+                    entry: entry, depth: name.split(separator: "/").count - 1, isExpanded: isExpanded, problem: problem
+                )
+                var marks = FileMarks()
+                marks.isFront = name == front || linked.contains(name)
+                return MarginFile(row: row, marks: marks)
+            }
+            list.show(
+                files, front: front.map(url), font: .system(.serif),
+                colors: PageColors(DocumentStyle(design: .editorial).palette)
+            )
+        }
+
         func click(row: Int, count: Int = 1) throws {
             window.layoutIfNeeded()
-            try window.click(row: row, of: table, count: count)
+            try window.click(row: row, of: list.tableView, count: count)
         }
+
         func press(_ key: NSEvent.SpecialKey) throws {
-            try window.press(key, in: table)
+            try window.press(key, in: list.tableView)
         }
+
+        func type(_ character: String) throws {
+            list.tableView.keyDown(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: character,
+                charactersIgnoringModifiers: character, isARepeat: false, keyCode: 0
+            )))
+        }
+
         func expect(_ expected: [String], sourceLocation: SourceLocation = #_sourceLocation) {
             #expect(asked == expected, sourceLocation: sourceLocation)
             asked = []
         }
+    }
 
-        try click(row: 1)
-        expect(["preview a.md"])
+    @Test(.timeLimit(.minutes(5)))
+    func theFileListLooksOnAClickAndKeepsOnASecondOneOrOnReturn() async throws {
+        let listed = Listed()
+        let names = ["notes/", "a.md", "b.txt"]
+        listed.show(names)
+
+        try listed.click(row: 1)
+        listed.expect(["preview a.md"])
         // The second click keeps the file of the first, though the rows have moved under the pointer.
-        list.show(Array(files.dropFirst()), front: nil, font: .system(.serif), colors: colors)
-        try click(row: 1, count: 2)
-        expect(["keep a.md"])
+        listed.show(Array(names.dropFirst()))
+        try listed.click(row: 1, count: 2)
+        listed.expect(["keep a.md"])
+        // One whose first click went elsewhere keeps nothing, whatever was clicked here before.
+        try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval) + .milliseconds(50))
+        try listed.click(row: 1, count: 2)
+        listed.expect([])
 
-        list.show(files, front: nil, font: .system(.serif), colors: colors)
-        try click(row: 0)
-        expect(["toggle notes"])
-        try press(.downArrow)
-        try press(.downArrow)
-        try press(.carriageReturn)
-        expect(["preview a.md", "preview b.txt", "keep b.txt"])
-        try press(.upArrow)
-        try press(.upArrow)
-        try press(.rightArrow)
-        expect(["preview a.md", "toggle notes"])
+        listed.show(names)
+        try listed.click(row: 1)
+        // A folder folds or unfolds, and the arrows go on from where they were.
+        try listed.click(row: 0)
+        listed.expect(["preview a.md", "toggle notes"])
+        try listed.press(.downArrow)
+        try listed.press(.carriageReturn)
+        listed.expect(["preview b.txt", "keep b.txt"])
+        try listed.press(.upArrow)
+        try listed.press(.upArrow)
+        try listed.press(.rightArrow)
+        listed.expect(["preview a.md", "toggle notes"])
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func theArrowsGoIntoAnUnfoldedFolderAndANameTypedGoesToItsRow() throws {
+        let listed = Listed()
+        listed.show(["notes/", "notes/c.md", "a.md", "b.txt"])
+        // A click selects, and the arrows go up from it to the folder.
+        try listed.click(row: 1)
+        try listed.press(.leftArrow)
+        listed.expect(["preview c.md"])
+        try listed.press(.rightArrow)
+        listed.expect(["preview c.md"])
+        try listed.type("b")
+        listed.expect(["preview b.txt"])
+    }
+
+    /// A link and the file it leads to are both the front file, and only one was asked for.
+    @Test(.timeLimit(.minutes(5)))
+    func theArrowsStartFromTheRowOfThePathThatWasOpened() throws {
+        let listed = Listed()
+        listed.show(["a.md", "b.md", "link.md", "z.md"], front: "link.md", linked: ["a.md"])
+        try listed.press(.downArrow)
+        listed.expect(["preview z.md"])
+    }
+
+    @Test(.timeLimit(.minutes(5)))
+    func aFolderThatCannotBeListedSaysWhyOnItsRow() throws {
+        let listed = Listed()
+        listed.show(["locked/"], problem: "No permission.")
+        let row = try #require(listed.list.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true))
+        #expect(row.toolTip == "No permission.")
+    }
+
+    /// A window that says where the pointer is, which for a window that is never shown is nowhere.
+    private final class PointedAt: NSWindow {
+        var pointer = NSPoint(x: -1, y: -1)
+        override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+        override var isKeyWindow: Bool { true }
+    }
+
+    @Test(arguments: [true, false])
+    func aRowIsUnderThePointerWhenItMovesThereOrAwayWithoutTheMouse(isFile: Bool) throws {
+        _ = NSApplication.shared
+        let colors = PageColors(DocumentStyle(design: .editorial).palette)
+        let view: MarginRowView
+        if isFile {
+            let file = MarginFileView()
+            let entry = FolderTree.Entry(url: URL(filePath: "/folder/a.md"), isFolder: false)
+            let row = FolderTree.Row(entry: entry, depth: 0, isExpanded: false)
+            file.show(MarginFile(row: row, marks: FileMarks()), font: .systemFont(ofSize: 13), colors: colors)
+            view = file
+        } else {
+            let section = MarginEntryView()
+            let item = DocumentOutline.Item(id: 0, level: 1, title: "Guide", location: 0)
+            section.show(
+                MarginSections.Entry(item: item, isSubsection: false), font: .systemFont(ofSize: 13), colors: colors
+            )
+            section.setCurrent(false, animated: false)
+            view = section
+        }
+        view.frame = NSRect(x: 0, y: 100, width: 200, height: 26)
+        let window = PointedAt(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 300), styleMask: .borderless, backing: .buffered,
+            defer: false
+        )
+        window.contentView?.addSubview(view)
+        let label = try #require(view.subviews.lazy.compactMap { $0 as? NSTextField }.first)
+        let plain = label.textColor
+        // As AppKit does when a scroll or a change of layout moves the view.
+        func move(toY y: CGFloat) {
+            view.frame.origin.y = y
+            view.updateTrackingAreas()
+        }
+        window.pointer = NSPoint(x: 100, y: 110)
+        move(toY: 100)
+        #expect(label.textColor != plain)
+        move(toY: 200)
+        #expect(label.textColor == plain)
     }
 }

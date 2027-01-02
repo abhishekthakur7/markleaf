@@ -2,14 +2,13 @@ import AppKit
 import SwiftUI
 
 /// A section's title in the margin, with a short rule before the current one.
-final class MarginEntryView: NSView {
+final class MarginEntryView: MarginRowView {
     var press: () -> Void = {}
 
     private let label = NSTextField(wrappingLabelWithString: "")
     private let rule = NSBox()
     private var isSubsection = false
     private var isCurrent = false
-    private var isHovered = false
     private var textColor = NSColor.labelColor
     private var secondaryColor = NSColor.secondaryLabelColor
 
@@ -21,30 +20,20 @@ final class MarginEntryView: NSView {
 
     override var isFlipped: Bool { true }
 
-    init() {
-        super.init(frame: .zero)
+    override init() {
+        super.init()
         label.isSelectable = false
         rule.boxType = .custom
         rule.borderWidth = 0
         addSubview(label)
         addSubview(rule)
-        addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self
-        ))
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
-    }
-
     func show(_ entry: MarginSections.Entry, font: NSFont, colors: PageColors) {
         setText(entry, font: font)
-        isHovered = false
+        forgetPointer()
         textColor = NSColor(colors.text)
         secondaryColor = NSColor(colors.secondary)
         rule.fillColor = NSColor(colors.accent)
@@ -80,13 +69,7 @@ final class MarginEntryView: NSView {
         rule.frame = ruleFrame
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        colorText()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
+    override func hoverChanged() {
         colorText()
     }
 

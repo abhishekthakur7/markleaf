@@ -1,7 +1,7 @@
 import AppKit
 
 /// A file or folder in the margin: chevron, glyph and name, and a dot for unsaved changes.
-final class MarginFileView: NSView {
+final class MarginFileView: MarginRowView {
     var press: () -> Void = {}
     var keep: () -> Void = {}
 
@@ -13,7 +13,6 @@ final class MarginFileView: NSView {
     private let dot = NSBox()
     private var file: MarginFile?
     private var colors: PageColors?
-    private var isHovered = false
 
     private static let indentation: CGFloat = 16
     private static let chevronWidth: CGFloat = 14
@@ -31,8 +30,8 @@ final class MarginFileView: NSView {
         }
     }
 
-    init() {
-        super.init(frame: .zero)
+    override init() {
+        super.init()
         wantsLayer = true
         layer?.cornerRadius = 5
         label.lineBreakMode = .byTruncatingMiddle
@@ -46,24 +45,14 @@ final class MarginFileView: NSView {
             image.setAccessibilityElement(false)
         }
         [chevron, filling, glyph, label, dot].forEach(addSubview)
-        addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-            owner: self
-        ))
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not supported")
     }
 
     func show(_ file: MarginFile, font: NSFont, colors: PageColors) {
         self.file = file
         self.colors = colors
-        isHovered = false
+        forgetPointer()
         let entry = file.entry
 
         var traits: NSFontDescriptor.SymbolicTraits = []
@@ -76,11 +65,12 @@ final class MarginFileView: NSView {
             ? symbol(file.row.isExpanded ? "chevron.down" : "chevron.right", size: 8.5, weight: .medium)
             : nil
         let kind = FileGlyph(entry)
-        glyph.image = symbol(kind.symbolName(), size: 12, weight: .light)
+        let problem = file.row.problem
+        glyph.image = symbol(problem == nil ? kind.symbolName() : "exclamationmark.triangle", size: 12, weight: .light)
         filling.image = file.marks.isKept ? symbol(kind.symbolName(isKept: true), size: 12, weight: .light) : nil
         dot.isHidden = !file.marks.isUnsaved
         dot.fillColor = NSColor(colors.accent)
-        toolTip = Workspace.toolTip(entry.name, isPreview: file.marks.isPreview)
+        toolTip = problem ?? Workspace.toolTip(entry.name, isPreview: file.marks.isPreview)
 
         setAccessibilityLabel(entry.name)
         setAccessibilitySelected(file.marks.isFront)
@@ -88,6 +78,7 @@ final class MarginFileView: NSView {
             entry.isFolder ? (file.row.isExpanded ? "expanded" : "collapsed") : nil,
             file.marks.isPreview ? "preview" : nil,
             file.marks.isUnsaved ? "edited" : nil,
+            problem,
         ]
         setAccessibilityValue(states.compactMap(\.self).joined(separator: ", "))
         setAccessibilityCustomActions(entry.isFolder ? [] : [
@@ -121,13 +112,7 @@ final class MarginFileView: NSView {
         )
     }
 
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        colorRow()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
+    override func hoverChanged() {
         colorRow()
     }
 

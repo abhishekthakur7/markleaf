@@ -118,10 +118,7 @@ private final class FileRows: NSObject, NSTableViewDataSource, NSTableViewDelega
 
     private var frontRow: Int? {
         guard let front else { return nil }
-        let files = named[front.lastPathComponent, default: []].filter { !rows[$0].entry.isFolder }
-        // The row of that very path, if there is one, before one that leads to the same file.
-        return files.first { rows[$0].entry.url.path == front.path }
-            ?? files.first { marks(atRow: $0).isFront }
+        return rows.indexOfFront(front, among: named[front.lastPathComponent, default: []]) { marks(atRow: $0).isFront }
     }
 
     private func selectCurrent() {
@@ -205,8 +202,8 @@ private final class FileRows: NSObject, NSTableViewDataSource, NSTableViewDelega
         if !rows[row].isExpanded {
             cursor = rows[row].entry.url
             toggle(atRow: row)
-        } else if rows.indices.contains(row + 1), rows[row + 1].depth > rows[row].depth {
-            move(to: row + 1)
+        } else if let first = rows.indexOfFirstInside(row) {
+            move(to: first)
         }
     }
 
@@ -365,14 +362,14 @@ private final class FileCell: NSTableCellView {
         case .plainText: "File"
         }
         icon.image = NSImage(
-            systemSymbolName: glyph.symbolName(isKept: marks.isKept),
-            accessibilityDescription: marks.isPreview ? "\(kind), preview" : kind
+            systemSymbolName: row.problem == nil ? glyph.symbolName(isKept: marks.isKept) : "exclamationmark.triangle",
+            accessibilityDescription: row.problem ?? (marks.isPreview ? "\(kind), preview" : kind)
         )
         let font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: marks.isFront ? .semibold : .regular)
         label.font = marks.isPreview ? font.adding(.italic) : font
         label.stringValue = entry.name
         dot.isHidden = !marks.isUnsaved
-        toolTip = entry.name
+        toolTip = row.problem ?? entry.name
         tint()
     }
 }

@@ -4,7 +4,8 @@ import SwiftUI
 
 /// The folder's tree as a list, as tall as its rows up to the height it is offered. A click looks at a
 /// file or folds a folder and a second click keeps the file. The arrow keys move through the rows, look
-/// at the files they come to and fold and unfold folders, and Return keeps.
+/// at the files they come to, fold folders and unfold and enter them, and Return keeps. Typing a name
+/// goes to it.
 struct MarginFileList: NSViewRepresentable {
     struct Actions {
         let preview: (URL) -> Void
@@ -44,7 +45,7 @@ struct MarginFileList: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let scrollView: FadingScrollView
-        let tableView = MarginFileTable()
+        let tableView = MarginTable()
         var actions: Actions?
         private var files: [MarginFile] = []
         private var font: FontFace?
@@ -74,6 +75,7 @@ struct MarginFileList: NSViewRepresentable {
             tableView.keyCommand = { [weak self] key in self?.handle(key) ?? false }
             tableView.keyboardChanged = { [weak self] in self?.markKeyboardRow() }
             tableView.used = { [weak self] in self?.revealsFront = false }
+            tableView.takesPress = { [weak self] row in self?.toggleFolder(atRow: row) ?? false }
             scrollView.heightChanged = { [weak self] in self?.revealFront() }
             tableView.setAccessibilityLabel("Files")
         }
@@ -110,7 +112,9 @@ struct MarginFileList: NSViewRepresentable {
         }
 
         private var frontRow: Int? {
-            files.firstIndex(where: \.marks.isFront)
+            front.flatMap { front in
+                files.lazy.map(\.row).indexOfFront(front, among: files.indices) { files[$0].marks.isFront }
+            }
         }
 
         private var cursorRow: Int? {
@@ -150,14 +154,23 @@ struct MarginFileList: NSViewRepresentable {
             click(row: tableView.clickedRow)
         }
 
+        /// A press on a folder leaves the selection, and so where the arrows move from, as it is.
+        private func toggleFolder(atRow row: Int) -> Bool {
+            guard files.indices.contains(row), files[row].entry.isFolder else { return false }
+            clicked = nil
+            actions?.toggle(files[row].entry)
+            return true
+        }
+
         private func click(row: Int) {
-            guard files.indices.contains(row) else { return }
-            clicked = files[row].entry.url
-            press(files[row].entry)
+            clicked = files.indices.contains(row) ? files[row].entry.url : nil
+            if clicked != nil {
+                press(files[row].entry)
+            }
         }
 
         @objc private func clickedAgain() {
-            if let row = row(of: clicked) {
+            if tableView.isSecondClick, let row = row(of: clicked) {
                 settle(files[row].entry)
             }
         }
@@ -171,7 +184,7 @@ struct MarginFileList: NSViewRepresentable {
             }
         }
 
-        private func handle(_ key: MarginFileTable.Key) -> Bool {
+        private func handle(_ key: MarginTable.Key) -> Bool {
             guard let row = cursorRow else { return false }
             let file = files[row]
             switch key {
@@ -180,16 +193,22 @@ struct MarginFileList: NSViewRepresentable {
             case .unfold:
                 if file.entry.isFolder, !file.row.isExpanded {
                     actions?.toggle(file.entry)
+                } else if file.entry.isFolder, let first = files.lazy.map(\.row).indexOfFirstInside(row) {
+                    move(to: first)
                 }
             case .fold:
                 if file.entry.isFolder, file.row.isExpanded {
                     actions?.toggle(file.entry)
                 } else if let parent = files.lazy.map(\.row).indexOfFolder(around: row) {
-                    tableView.selectRowIndexes([parent], byExtendingSelection: false)
-                    tableView.scrollRowToVisible(parent)
+                    move(to: parent)
                 }
             }
             return true
+        }
+
+        private func move(to row: Int) {
+            tableView.selectRowIndexes([row], byExtendingSelection: false)
+            tableView.scrollRowToVisible(row)
         }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
@@ -211,6 +230,10 @@ struct MarginFileList: NSViewRepresentable {
 
         func numberOfRows(in tableView: NSTableView) -> Int {
             files.count
+        }
+
+        func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
+            files.indices.contains(row) ? files[row].entry.name : nil
         }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {

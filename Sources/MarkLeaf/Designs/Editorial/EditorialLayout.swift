@@ -75,6 +75,7 @@ struct EditorialLayout: View {
             if workspace.folder != nil {
                 ToolbarItem(placement: .navigation) {
                     MarginButton(settings: model.settings, colors: colors, isForward: isToolbarForward)
+                        .disabled(session.leavesNoMargin)
                 }
                 .sharedBackgroundVisibility(.hidden)
             }

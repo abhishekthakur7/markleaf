@@ -3,7 +3,8 @@ import MarkdownEditor
 import SwiftUI
 
 /// The margin's sections as a list, as tall as they are up to the height it is offered, that keeps the
-/// current one in view. It is a table because a lazy stack searches and rebuilds its rows at every change of section.
+/// current one in view. A click or the arrows go to a section. It is a table because a lazy stack searches
+/// and rebuilds its rows at every change of section.
 struct MarginList: NSViewRepresentable {
     let sections: MarginSections
     let entries: [MarginSections.Entry]
@@ -11,6 +12,8 @@ struct MarginList: NSViewRepresentable {
     let colors: PageColors
     let undoTarget: AnyObject
     let open: (DocumentOutline.Item) -> Void
+    /// A section was clicked, and not merely come to with the arrows.
+    let chose: () -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator()
@@ -25,6 +28,7 @@ struct MarginList: NSViewRepresentable {
     func updateNSView(_ view: NSScrollView, context: Context) {
         context.coordinator.show(entries, font: font, colors: colors)
         context.coordinator.open = open
+        context.coordinator.chose = chose
         context.coordinator.tableView.undoTarget = undoTarget
     }
 
@@ -38,13 +42,16 @@ struct MarginList: NSViewRepresentable {
     final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         let scrollView: NSScrollView
         var open: (DocumentOutline.Item) -> Void = { _ in }
-        let tableView = SectionTableView()
+        var chose: () -> Void = {}
+        let tableView = MarginTable()
         private let column = NSTableColumn()
         private let sizer = MarginEntryView()
         private var entries: [MarginSections.Entry] = []
         private var font: FontFace?
         private var colors: PageColors?
         private var current: Int?
+        /// Set while the list changes its selection itself, which is not the reader asking for anything.
+        private var isUpdating = false
         /// The list cannot scroll to the current section before it has a size.
         private var isSized = false
 
@@ -61,6 +68,8 @@ struct MarginList: NSViewRepresentable {
             tableView.delegate = self
             tableView.target = self
             tableView.action = #selector(clicked)
+            // The current section is the selected row, which its own view already tells apart.
+            tableView.selectionHighlightStyle = .none
             scrollView.contentInsets = NSEdgeInsets(top: Self.inset, left: 0, bottom: Self.inset, right: 0)
         }
 
@@ -69,7 +78,21 @@ struct MarginList: NSViewRepresentable {
             self.entries = entries
             self.font = font
             self.colors = colors
-            tableView.reloadData()
+            updating {
+                tableView.reloadData()
+                selectCurrent()
+            }
+        }
+
+        private func selectCurrent() {
+            let row = current.flatMap { entries.indices.contains($0) ? $0 : nil }
+            tableView.selectRowIndexes(row.map { [$0] } ?? [], byExtendingSelection: false)
+        }
+
+        private func updating(_ change: () -> Void) {
+            isUpdating = true
+            change()
+            isUpdating = false
         }
 
         func height(atWidth width: CGFloat, upTo limit: CGFloat) -> CGFloat {
@@ -100,6 +123,7 @@ struct MarginList: NSViewRepresentable {
                 (tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MarginEntryView)?
                     .setCurrent(row == index, animated: true)
             }
+            updating(selectCurrent)
             if let index, index < tableView.numberOfRows {
                 tableView.scrollRowToVisible(index)
             }
@@ -124,7 +148,24 @@ struct MarginList: NSViewRepresentable {
 
         @objc private func clicked() {
             if entries.indices.contains(tableView.clickedRow) {
-                open(entries[tableView.clickedRow].item)
+                choose(entries[tableView.clickedRow].item)
+            }
+        }
+
+        private func choose(_ item: DocumentOutline.Item) {
+            open(item)
+            chose()
+        }
+
+        func tableViewSelectionDidChange(_ notification: Notification) {
+            guard !isUpdating else { return }
+            let row = tableView.selectedRow
+            if !entries.indices.contains(row) {
+                // A click below the last row.
+                updating(selectCurrent)
+            } else if tableView.isKeyboardDriven {
+                // A click selects too, and then does its own work.
+                open(entries[row].item)
             }
         }
 
@@ -145,16 +186,12 @@ struct MarginList: NSViewRepresentable {
             return view
         }
 
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-            false
-        }
-
         private func style(_ view: MarginEntryView, _ index: Int) {
             guard let rowFont, let colors else { return }
             let entry = entries[index]
             view.show(entry, font: rowFont, colors: colors)
             view.setCurrent(index == current, animated: false)
-            view.press = { [weak self] in self?.open(entry.item) }
+            view.press = { [weak self] in self?.choose(entry.item) }
         }
     }
 }

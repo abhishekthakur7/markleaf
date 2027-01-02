@@ -223,7 +223,12 @@ struct MarginContents: View {
                 ) { settings.showsFilesSection.toggle() }
                 .marginPart(.heading(0))
                 // Folded away, the list keeps its place at no height.
-                files(of: folder, front)
+                VStack(alignment: .leading, spacing: 0) {
+                    if let problem = folder.problem {
+                        note(problem)
+                    }
+                    files(of: folder, front)
+                }
                     .id(ObjectIdentifier(folder))
                     .frame(height: settings.showsFilesSection ? nil : 0)
                     .clipped()
@@ -240,7 +245,7 @@ struct MarginContents: View {
                     .marginPart(.heading(1))
                 }
                 let isOpen = folder == nil || settings.showsOutlineSection
-                list(contents)
+                list(contents, isCard: isCard)
                     .frame(height: isOpen ? nil : 0)
                     .clipped()
                     .accessibilityHidden(!isOpen)
@@ -276,20 +281,37 @@ struct MarginContents: View {
         )
     }
 
-    private func list(_ contents: Contents) -> some View {
+    /// In place of rows that cannot be had.
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(Font(settings.style.bodyFont.font(ofSize: MarginMetrics.textSize - 1)))
+            .foregroundStyle(colors.secondary)
+            .padding(.leading, MarginMetrics.leading + 14)
+            .padding(.trailing, MarginMetrics.trailing)
+    }
+
+    private func list(_ contents: Contents, isCard: Bool) -> some View {
         MarginList(
             sections: contents.sections,
             entries: contents.entries,
             font: settings.style.bodyFont,
             colors: colors,
-            undoTarget: session.documentController.undoTarget
-        ) { [controller = session.documentController] item in
-            // A held list can be of another document than the one in front, whose headings go by other ids.
-            guard contents.entries == sections?.entries else { return }
-            controller.scroll(to: item)
-            isOpen = false
-            isEdgeSpent = isPointerAtEdge
-        }
+            undoTarget: session.documentController.undoTarget,
+            open: { [controller = session.documentController] item in
+                // A held list can be of another document than the one in front, whose headings go by other ids.
+                if contents.entries == sections?.entries {
+                    controller.scroll(to: item)
+                }
+            },
+            chose: { [controller = session.documentController] in
+                isOpen = false
+                isEdgeSpent = isPointerAtEdge
+                // The card closes, and the arrows are not to act on a list that is out of sight.
+                if isCard {
+                    controller.takeKeyboard()
+                }
+            }
+        )
         // The list follows the sections it was made with.
         .id(ObjectIdentifier(contents.sections))
         .accessibilityElement(children: .contain)

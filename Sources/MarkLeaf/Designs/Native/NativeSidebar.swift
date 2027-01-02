@@ -51,6 +51,16 @@ struct NativeSidebar: View {
                 FileList(workspace: model.workspace)
                     .id(ObjectIdentifier(folder))
                     .frame(height: heights.files)
+                    .overlay(alignment: .topLeading) {
+                        // No rows to be had is not the same as an empty folder.
+                        if let problem = folder.problem {
+                            Text(problem)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 18)
+                                .padding(.top, 4)
+                        }
+                    }
                     .clipped()
                     .accessibilityHidden(!settings.showsFilesSection)
                 Spacer(minLength: 0)
