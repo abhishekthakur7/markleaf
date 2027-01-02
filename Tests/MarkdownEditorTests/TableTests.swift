@@ -68,31 +68,43 @@ func aNarrowColumnIsNotSqueezedByWideOnes(source: String, page: CGFloat) throws 
     let widths = layout.measure(fitting: page).columnWidths
     let needed = layout.rows.compactMap { $0.last?.size().width }.max() ?? 0
     #expect(try #require(widths.last) - style.columnGap >= needed, "\(widths)")
-    #expect(abs(widths.reduce(0, +) - page) < 0.01)
 }
 
 /// Apart from the test, as the compiler takes too long over them as its arguments.
-private let crowdedTables: [(source: String, page: CGFloat)] = {
-    // Too many columns for the page with the usual gaps between them.
+private let crowdedTables: [(source: String, page: CGFloat, isWider: Bool)] = {
+    // Too many columns for the page with the usual gaps between them, and for a narrow page with any.
     let manyColumns: String = String(repeating: "| 2027 ", count: 18) + "|\n" + String(repeating: "|---", count: 18) + "|"
-    // Short words, beside words so long that the room is nearly all theirs.
-    let address: String = String(repeating: "| https://example.com/reports/2027/quarterly/summary.csv ", count: 2)
-    let longWords: String = "| a | b | c |\n|---|---|---|\n" + address + "| a b c d e f g h |"
-    return [(manyColumns, 680), (longWords, 600)]
+    // A web address, one longer than a column gets, and short words beside them.
+    let address: String = "https://example.com/q/summary.csv"
+    let endlessAddress: String = "https://example.com/" + String(repeating: "reports/", count: 23)
+    let longWords: String = "| a | b | c |\n|---|---|---|\n| " + address + " | " + endlessAddress + " | a b c d e f g h |"
+    return [(manyColumns, 720, false), (manyColumns, 400, true), (longWords, 500, true)]
 }()
 
 @MainActor
 @Test(arguments: crowdedTables)
-func noColumnOfATableIsTooNarrowToRead(source: String, page: CGFloat) throws {
+func noColumnOfATableIsTooNarrowToRead(source: String, page: CGFloat, isWider: Bool) throws {
     guard case .table(let content) = try #require(MarkdownParser.parse(source).blocks.first).kind else {
         Issue.record("not a table")
         return
     }
     let style = Theme(DocumentStyle(design: .native)).table
-    let measurement = TableLayout(content: content, style: style).measure(fitting: page)
-    let narrowest = measurement.columnWidths.enumerated().map { $1 - measurement.gap(before: $0) }.min() ?? 0
-    #expect(narrowest >= 2 * style.cell.font.pointSize, "\(measurement.columnWidths)")
-    #expect(abs(measurement.size.width - page) < 0.01)
+    let layout = TableLayout(content: content, style: style)
+    let measurement = layout.measure(fitting: page)
+    let widths = measurement.columnWidths.enumerated().map { $1 - measurement.gap(before: $0) }
+    let longestLine = 20 * style.cell.font.pointSize
+
+    #expect(widths.min() ?? 0 >= 2 * style.cell.font.pointSize, "\(widths)")
+    for row in layout.rows {
+        for (cell, width) in zip(row, widths) where !cell.string.contains(" ") {
+            #expect(width >= min(cell.size().width, longestLine), "\(cell.string) broken in \(width)")
+        }
+    }
+    #expect(isWider ? measurement.size.width > page : measurement.size.width == page, "\(measurement.size)")
+    #expect(abs(measurement.columnWidths.reduce(0, +) - measurement.size.width) < 0.01)
+    if isWider {
+        #expect(widths.allSatisfy { $0 <= longestLine + 0.01 }, "\(widths)")
+    }
 }
 
 /// Only the rows in sight are drawn again, which must come out as they do when all are.

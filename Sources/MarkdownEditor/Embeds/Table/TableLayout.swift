@@ -10,9 +10,12 @@ final class TableLayout {
         let rowHeights: [CGFloat]
         /// From the top of the table.
         let rowBottoms: [CGFloat]
+        /// Exactly the width asked for where the table fits in it, which the columns added up can miss by a
+        /// rounding error.
+        let width: CGFloat
 
         var size: CGSize {
-            CGSize(width: columnWidths.reduce(0, +), height: rowBottoms.last ?? 0)
+            CGSize(width: width, height: rowBottoms.last ?? 0)
         }
 
         func gap(before column: Int) -> CGFloat {
@@ -56,7 +59,8 @@ final class TableLayout {
         self.unwrappedSizes = unwrappedSizes
         let readableWidth = 2.5 * style.cell.font.pointSize
         self.readableWidth = readableWidth
-        // Longer text wraps, so that one column does not take the room of all others.
+        // Longer text wraps, so that one column does not take the room of all others. So does a longer word,
+        // which is then read without scrolling from one end of it to the other.
         let widestColumn = 20 * style.cell.font.pointSize
         naturalWidths = (0..<columnCount).map { column in
             let widest = unwrappedSizes.map { ceil($0[column].width) }.max() ?? 0
@@ -84,8 +88,8 @@ final class TableLayout {
     }
 
     /// The columns share the whole width in proportion to what is in them. Where that is not enough for
-    /// all of it, the widest give way first and their text wraps. Words break only when not even they fit,
-    /// again in the widest columns first.
+    /// all of it, the widest give way first and their text wraps. None gets narrower than its least width,
+    /// so where those do not fit, the columns add up to more than `width`.
     private func columnWidths(fitting width: CGFloat, gap: CGFloat) -> [CGFloat] {
         let gaps = naturalWidths.indices.map { $0 == 0 ? 0 : gap }
         let whole = zip(naturalWidths, gaps).map(+)
@@ -95,9 +99,7 @@ final class TableLayout {
             // Only a single column with nothing in it takes no room at all.
             return natural > 0 ? whole.map { $0 * width / natural } : [width]
         }
-        let contents = leastWidths.reduce(0, +) <= room
-            ? Self.levelled(naturalWidths, above: leastWidths, to: room)
-            : Self.levelled(leastWidths, above: leastWidths.map { _ in 0 }, to: room)
+        let contents = Self.levelled(naturalWidths, above: leastWidths, to: max(room, leastWidths.reduce(0, +)))
         return zip(contents, gaps).map(+)
     }
 
@@ -121,8 +123,8 @@ final class TableLayout {
     }
 
     func measure(fitting width: CGFloat) -> Measurement {
-        // A view is as wide as its columns add up to, which rounding can leave a hair off the width they
-        // were made for. That is not worth measuring every row again.
+        // A view's bounds can be a hair off the width it was made for, which is not worth measuring every
+        // row again.
         if let cached, abs(cached.width - width) < 0.5 {
             return cached.measurement
         }
@@ -140,7 +142,8 @@ final class TableLayout {
         }
         let measurement = Measurement(
             columnWidths: columnWidths, gap: gap, rowHeights: rowHeights,
-            rowBottoms: rowHeights.reduce(into: []) { $0.append(($0.last ?? 0) + $1) }
+            rowBottoms: rowHeights.reduce(into: []) { $0.append(($0.last ?? 0) + $1) },
+            width: max(width, leastWidths.reduce(0, +) + gap * CGFloat(leastWidths.count - 1))
         )
         cached = (width, measurement)
         return measurement

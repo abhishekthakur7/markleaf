@@ -22,10 +22,12 @@ final class TableAttachment: EmbedAttachment {
     }
 
     override func size(fitting width: CGFloat) -> CGSize {
-        layout?.measure(fitting: width).size ?? .zero
+        guard let size = layout?.measure(fitting: width).size else { return .zero }
+        // A table wider than the page is scrolled sideways in that much of it.
+        return CGSize(width: min(size.width, width), height: size.height)
     }
 
     @MainActor override func makeView() -> NSView? {
-        layout.map(TableView.init)
+        layout.map { TableView(layout: $0) }
     }
 }
