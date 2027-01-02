@@ -282,10 +282,7 @@ struct WorkspaceTests {
         defer { desk.answers.whileAsking = {} }
         desk.answers.whileAsking = {
             opening = Task { await workspace.open([a]) }
-            let deadline = Date(timeIntervalSinceNow: 10)
-            while desk.disk.reads["a.md"] == 1, Date() < deadline {
-                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
-            }
+            desk.runTheRunLoop { desk.disk.reads["a.md"] != 1 }
         }
         await fromTheRunLoop { _ = workspace.close(edited) }
         try await #require(opening).value

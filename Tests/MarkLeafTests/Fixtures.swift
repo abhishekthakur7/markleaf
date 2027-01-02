@@ -195,10 +195,12 @@ final class Desk {
         return opening
     }
 
-    private func runTheRunLoop(until condition: () -> Bool) {
-        let deadline = Date(timeIntervalSinceNow: 10)
-        while !condition(), Date() < deadline {
+    func runTheRunLoop(until condition: () -> Bool) {
+        // Counted in turns, as the other tests can have the main thread for longer than any time allowed.
+        var turnsLeft = 20_000
+        while !condition(), turnsLeft > 0 {
             RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.001))
+            turnsLeft -= 1
         }
     }
 
