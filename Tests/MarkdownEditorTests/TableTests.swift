@@ -71,17 +71,18 @@ func aNarrowColumnIsNotSqueezedByWideOnes(source: String, page: CGFloat) throws 
     #expect(abs(widths.reduce(0, +) - page) < 0.01)
 }
 
-@MainActor
-@Test(arguments: [
+/// Apart from the test, as the compiler takes too long over them as its arguments.
+private let crowdedTables: [(source: String, page: CGFloat)] = {
     // Too many columns for the page with the usual gaps between them.
-    (String(repeating: "| 2027 ", count: 18) + "|\n" + String(repeating: "|---", count: 18) + "|", 680.0),
+    let manyColumns: String = String(repeating: "| 2027 ", count: 18) + "|\n" + String(repeating: "|---", count: 18) + "|"
     // Short words, beside words so long that the room is nearly all theirs.
-    (
-        "| a | b | c |\n|---|---|---|\n" + String(repeating: "| https://example.com/reports/2027/quarterly/summary.csv ", count: 2)
-            + "| a b c d e f g h |",
-        600.0
-    ),
-])
+    let address: String = String(repeating: "| https://example.com/reports/2027/quarterly/summary.csv ", count: 2)
+    let longWords: String = "| a | b | c |\n|---|---|---|\n" + address + "| a b c d e f g h |"
+    return [(manyColumns, 680), (longWords, 600)]
+}()
+
+@MainActor
+@Test(arguments: crowdedTables)
 func noColumnOfATableIsTooNarrowToRead(source: String, page: CGFloat) throws {
     guard case .table(let content) = try #require(MarkdownParser.parse(source).blocks.first).kind else {
         Issue.record("not a table")
