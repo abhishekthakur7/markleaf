@@ -4,6 +4,15 @@ import Testing
 @testable import MarkdownEditor
 @testable import MarkLeaf
 
+enum KeyboardPlace: CaseIterable {
+    case document, findField, fileList, fileListWithFindBarOpen
+}
+
+/// Stands for the list of files.
+private final class FocusableView: NSView {
+    override var acceptsFirstResponder: Bool { true }
+}
+
 @MainActor
 struct DocumentFocusTests {
     /// Never put on screen.
@@ -48,6 +57,46 @@ struct DocumentFocusTests {
         // What AppKit calls once a window on screen has the new layout in it.
         document.parent?.viewDidAppear()
         #expect(field() === focused)
+    }
+
+    @Test(.timeLimit(.minutes(5)), arguments: KeyboardPlace.allCases)
+    func aReloadOfAFileBeingEditedLeavesTheKeyboardWhereItWas(_ place: KeyboardPlace) async throws {
+        let desk = try Desk()
+        let a = try desk.file("a.md", "alpha")
+        let document = desk.session.documentController
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: .titled, backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        let content = NSView(frame: window.contentLayoutRect)
+        let list = FocusableView()
+        document.view.frame = content.bounds
+        content.addSubview(document.view)
+        content.addSubview(list)
+        window.contentView = content
+        await desk.session.open(a)
+        await desk.session.setEditing(true)
+        #expect(window.firstResponder === document.primary.textView)
+        if place == .findField || place == .fileListWithFindBarOpen {
+            document.performFind(.showFindInterface)
+            try await layOut(window) { (window.firstResponder as? NSText)?.delegate is NSSearchField }
+        }
+        if place == .fileList || place == .fileListWithFindBarOpen {
+            try #require(window.makeFirstResponder(list))
+        }
+        // A field being typed in lends the keyboard to an editor of the window's.
+        func focused() -> AnyObject? {
+            let editor = window.firstResponder as? NSText
+            return editor?.isFieldEditor == true ? editor?.delegate : window.firstResponder
+        }
+        let before = try #require(focused())
+
+        _ = try desk.file("a.md", "theirs")
+        await desk.session.catchUp()?.value
+
+        #expect(desk.shown == "theirs")
+        #expect(desk.session.isEditing)
+        #expect(focused() === before)
     }
 
     @Test(.timeLimit(.minutes(5)))

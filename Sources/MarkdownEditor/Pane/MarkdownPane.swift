@@ -74,6 +74,11 @@ final class MarkdownPane: NSObject {
         (textView.window?.firstResponder as? NSView)?.isDescendant(of: view) ?? false
     }
 
+    /// Unlike `hasKeyboard`, not so while the find bar has it.
+    var isBeingTypedIn: Bool {
+        textView.window?.firstResponder === textView
+    }
+
     func takeKeyboard() {
         textView.window?.makeFirstResponder(textView)
     }
@@ -354,9 +359,12 @@ final class MarkdownPane: NSObject {
         let isEditable = mode.isEditable
         // A find bar goes on offering Replace once the text can no longer be edited, until it is reopened.
         let reopensFindBar = !isEditable && textView.isEditable && scrollView.isFindBarVisible
+        // Showing the bar gives it the keyboard, which is not to be taken from outside the pane.
+        let elsewhere = reopensFindBar && !hasKeyboard ? textView.window?.firstResponder : nil
         if reopensFindBar { performFind(.hideFindInterface) }
         textView.isEditable = isEditable
         if reopensFindBar { performFind(.showFindInterface) }
+        if let elsewhere { textView.window?.makeFirstResponder(elsewhere) }
         fitToWidth()
     }
 

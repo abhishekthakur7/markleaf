@@ -373,7 +373,7 @@ final class DocumentSession {
             changes = .none
             if staysInEditing, hasText {
                 isEditing = true
-                await documentController.setPresentation(.editing)
+                await documentController.setPresentation(.editing, takingKeyboard: false)
             }
         }
         if !isShown, pendingOpen != nil {
@@ -397,10 +397,10 @@ final class DocumentSession {
         isReplacing = true
         defer { isReplacing = false }
         let savesBefore = savesMade
-        await documentController.setPresentation(.reading)
+        await documentController.setPresentation(.reading, takingKeyboard: false)
         // What was saved meanwhile may be in the file that was read to take its place.
         guard !hasUnsavedChanges, savesMade == savesBefore else {
-            await documentController.setPresentation(isEditing ? .editing : .reading)
+            await documentController.setPresentation(isEditing ? .editing : .reading, takingKeyboard: false)
             return false
         }
         isEditing = false

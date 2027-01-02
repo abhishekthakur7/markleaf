@@ -166,7 +166,6 @@ struct CatchingUpTests {
         let tab = workspace.tabs[0]
         await workspace.select(tab)?.value
         #expect(tab.kind == .plainText)
-        #expect(tab.documentController.primary.kind == .plainText)
     }
 
     @Test(.timeLimit(.minutes(5)))

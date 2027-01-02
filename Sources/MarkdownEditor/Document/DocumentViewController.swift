@@ -102,7 +102,7 @@ public final class DocumentViewController: NSViewController {
         history.removeAllActions()
         loadViewIfNeeded()
         await transitions.run {
-            await present(.reading)
+            await present(.reading, takingKeyboard: false)
             let document = kind == .markdown ? await Self.parse(text) : ParsedDocument()
             let headings = Task.detached(priority: .userInitiated) {
                 HeadingReader(text: text as NSString).items(among: document.blocks)
@@ -161,14 +161,18 @@ public final class DocumentViewController: NSViewController {
     }
 
     /// Requests made while an earlier one, or a `load`, is still under way take effect after it.
-    public func setPresentation(_ newPresentation: Presentation) async {
-        await transitions.run { await present(newPresentation) }
+    /// `takingKeyboard` is for a change the reader asks for, which gives the document the keyboard.
+    /// Without it the document has the keyboard afterwards only if its text had it before.
+    public func setPresentation(_ newPresentation: Presentation, takingKeyboard: Bool = true) async {
+        await transitions.run { await present(newPresentation, takingKeyboard: takingKeyboard) }
     }
 
-    private func present(_ newPresentation: Presentation) async {
+    private func present(_ newPresentation: Presentation, takingKeyboard: Bool) async {
         guard newPresentation != presentation else { return }
         presentation = newPresentation
         history.isOffered = newPresentation == .editing
+        // Asked now, as leaving the preview takes its text view out of the window.
+        let hadKeyboard = primary.isBeingTypedIn || preview?.isBeingTypedIn == true
         // Set if the preview is shown or hidden. That changes the width, which reflows the text.
         var place: TextViewport.ScrollAnchor?
         switch newPresentation {
@@ -192,7 +196,9 @@ public final class DocumentViewController: NSViewController {
             primary.viewport.show(place)
             preview?.viewport.show(place)
         }
-        primary.takeKeyboard()
+        if takingKeyboard || hadKeyboard {
+            primary.takeKeyboard()
+        }
     }
 
     private func showPreview() {
