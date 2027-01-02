@@ -52,6 +52,25 @@ struct SyntaxNode {
         }
     }
 
+    /// Every node under this one in document order, twice each: on the way in and on the way out.
+    /// Inline content can nest as deep as a line is long, which is too deep to walk by recursion.
+    var events: some Sequence<(node: SyntaxNode, isEntering: Bool)> {
+        let root = node
+        return sequence(state: node.pointee.first_child.map { (node: $0, isEntering: true) }) { next in
+            guard let (current, isEntering) = next else { return nil }
+            if isEntering {
+                next = current.pointee.first_child.map { ($0, true) } ?? (current, false)
+            } else if let sibling = current.pointee.next {
+                next = (sibling, true)
+            } else {
+                next = current.pointee.parent.flatMap { $0 == root ? nil : ($0, false) }
+            }
+            return (SyntaxNode(current), isEntering)
+        }
+    }
+
+    var id: Int { Int(bitPattern: node) }
+
     var onlyChild: SyntaxNode? {
         guard let child = node.pointee.first_child, child == node.pointee.last_child else { return nil }
         return SyntaxNode(child)
@@ -70,8 +89,11 @@ struct SyntaxNode {
     /// Strikethrough is given the column its closer ends in, but stays on the line it opened on.
     /// The closer is on the line where the last thing inside ends.
     private var endLine: Int32 {
-        guard kind == .strikethrough, let last = node.pointee.last_child else { return node.pointee.end_line }
-        return SyntaxNode(last).endLine
+        var innermost = node
+        while Kind(of: innermost) == .strikethrough, let last = innermost.pointee.last_child {
+            innermost = last
+        }
+        return innermost.pointee.end_line
     }
 
     /// Whether this is a paragraph split off the top of the table after it. No other paragraph can

@@ -30,7 +30,26 @@ private final class NodeStream {
     typealias Node = UnsafeMutablePointer<cmark_node>
 
     private static let batchSize = 65_536
-    private static let extensions: Void = cmark_gfm_core_extensions_ensure_registered()
+    private static let extensions: Void = {
+        cmark_gfm_core_extensions_ensure_registered()
+        placeTildes()
+    }()
+
+    /// The extension's own, read before `placeTildes` takes its place.
+    private static let matchTildes = cmark_find_syntax_extension("strikethrough")?.pointee.match_inline
+
+    /// The strikethrough extension gives the text it makes of a run of `~` no end. One that closes
+    /// nothing stays text, and takes the end of any text it is then merged with.
+    private static func placeTildes() {
+        guard let strikethrough = cmark_find_syntax_extension("strikethrough"), matchTildes != nil else { return }
+        cmark_syntax_extension_set_match_inline_func(strikethrough) { this, parser, parent, character, inlines in
+            let node = NodeStream.matchTildes?(this, parser, parent, character, inlines)
+            if let node, node.pointee.end_column == 0 {
+                node.pointee.end_column = node.pointee.start_column - 1 + node.pointee.as.literal.len
+            }
+            return node
+        }
+    }
 
     private let parser: UnsafeMutablePointer<cmark_parser>
 

@@ -40,8 +40,7 @@ struct InlinePositions {
         countedLines = [firstLine]
         if firstLine < lastLine {
             countedLines = [firstLine + definitionLineCount(in: block)]
-            var reached = textStart(ofLine: countedLines[0])
-            follow(block, reached: &reached)
+            follow(block)
         }
     }
 
@@ -101,22 +100,25 @@ struct InlinePositions {
     // MARK: Following the text
 
     /// Walks the inline nodes in order, noting the source line each line the parser counted is.
-    private mutating func follow(_ container: SyntaxNode, reached: inout Int) {
-        for child in container.children {
-            if child.kind == .softBreak || child.kind == .lineBreak {
-                enterLine(after: child, reached: &reached)
+    private mutating func follow(_ block: SyntaxNode) {
+        var reached = textStart(ofLine: countedLines[0])
+        for (node, isEntering) in block.events {
+            if node.kind == .softBreak || node.kind == .lineBreak {
+                if isEntering {
+                    enterLine(after: node, reached: &reached)
+                }
                 continue
             }
-            guard let reported = child.range else { continue }
+            guard let reported = node.range else { continue }
             let linesCounted = reported.upperBound.line - reported.lowerBound.line
-            if !child.hasChildren, linesCounted > 0 {
+            if !node.hasChildren, linesCounted > 0 {
+                guard isEntering else { continue }
                 let line = lines.line(containingUTF8: offset(of: reported.lowerBound))
                 for step in 1...linesCounted {
                     countedLines.append(min(line + step, lastLine))
                 }
                 reached = max(reached, textStart(ofLine: min(line + linesCounted, lastLine)))
-            } else {
-                follow(child, reached: &reached)
+            } else if !isEntering {
                 reached = max(reached, offset(of: reported.upperBound))
             }
         }

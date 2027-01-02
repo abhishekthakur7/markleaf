@@ -84,9 +84,34 @@ private func visibleText(_ source: String) -> String {
     ("**~`4ms`**", "~4ms"),
     ("x *\\\na* y", "x \na y"),
     ("a [![](badge.svg)](https://x) b [](/c&amp;d) e", "a  b  e"),
+    ("*a~*", "a~"),
+    ("x[\na](u)", "x\na"),
+    ("> [a\n> ](u)b", "a\nb"),
+    ("[\n](u)", "\n"),
 ])
 func hidesOnlySyntax(source: String, visible: String) {
     #expect(visibleText(source) == visible)
+}
+
+/// The app parses in the background, on a thread with a stack this small.
+@Test(arguments: ["#a\nb#", "|h|\n|-|\n|#a#|", "![#a#](a.png)"])
+func readsInlineSyntaxNestedTooDeepToRecurse(shape: String) async {
+    let source = shape.replacing("#", with: String(repeating: "*", count: 5_000))
+    let blocks = await withCheckedContinuation { continuation in
+        let thread = Thread { continuation.resume(returning: MarkdownParser.parse(source).blocks.count) }
+        thread.stackSize = 512 * 1024
+        thread.start()
+    }
+    #expect(blocks == 1)
+}
+
+@Test func placesRangesAtACostThatDoesNotGrowAlongALine() {
+    let source = String(repeating: ">", count: 50_000) + "é"
+    var blocks: [Block] = []
+    let time = ContinuousClock().measure { blocks = MarkdownParser.parse(source).blocks }
+    #expect(blocks.first?.hiddenRanges.last == NSRange(location: 49_999, length: 1))
+    // Far above what one pass over the line takes, and far below one pass for each range.
+    #expect(time < .seconds(30))
 }
 
 @Test(arguments: [

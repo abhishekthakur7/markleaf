@@ -26,7 +26,8 @@ struct NodeReader {
     func headingLeaf(_ heading: SyntaxNode, on lineRange: ClosedRange<Int>, in containers: BlockContainers) -> Leaf {
         var leaf = Leaf(kind: .heading(level: heading.headingLevel))
         if let positions = inlinePositions(in: heading, in: containers) {
-            if let outer = extents.utf8Range(of: heading, in: containers), let inner = contentRange(of: heading, positions),
+            let edges = contentEdges(in: heading, positions)
+            if let outer = extents.utf8Range(of: heading, in: containers), let inner = contentRange(of: heading, edges),
                outer.contains(inner) {
                 // Lines before the title's own hold link definitions, which stay visible.
                 if lines.line(containingUTF8: outer.lowerBound) == lines.line(containingUTF8: inner.lowerBound) {
@@ -34,7 +35,7 @@ struct NodeReader {
                 }
                 leaf.hidden.append(inner.upperBound..<max(outer.upperBound, closingSequenceEnd(after: inner.upperBound)))
             }
-            readInlines(of: heading, positions, into: &leaf)
+            readInlines(of: heading, edges, positions, into: &leaf)
             leaf.title = HeadingTitle(lines: lines).utf8Range(from: positions.textStart, on: lineRange, hidden: leaf.hidden)
         }
         return leaf
@@ -52,7 +53,7 @@ struct NodeReader {
         var leaf = Leaf(kind: .paragraph)
         leaf.isEmphasised = paragraph.onlyChild?.kind == .emphasis
         if let positions {
-            readInlines(of: paragraph, positions, into: &leaf)
+            readInlines(of: paragraph, contentEdges(in: paragraph, positions), positions, into: &leaf)
         }
         return leaf
     }
@@ -98,27 +99,22 @@ struct NodeReader {
 
     private func text(ofCell cell: SyntaxNode) -> String {
         var text = CellText()
-        append(cell, to: &text)
-        return text.finished
-    }
-
-    private func append(_ node: SyntaxNode, to text: inout CellText) {
-        switch node.kind {
-        case .text: text.append(node.literal)
-        case .code: text.appendVerbatim(node.literal)
-        case .inlineHTML:
-            let html = node.literal
-            if isLineBreakTag(html) {
-                text.breakLine()
-            } else if !html.hasPrefix("<!--") {
-                text.appendVerbatim(html)
-            }
-        case .softBreak, .lineBreak: text.append(" ")
-        default:
-            for child in node.children {
-                append(child, to: &text)
+        for (node, isEntering) in cell.events where isEntering {
+            switch node.kind {
+            case .text: text.append(node.literal)
+            case .code: text.appendVerbatim(node.literal)
+            case .inlineHTML:
+                let html = node.literal
+                if isLineBreakTag(html) {
+                    text.breakLine()
+                } else if !html.hasPrefix("<!--") {
+                    text.appendVerbatim(html)
+                }
+            case .softBreak, .lineBreak: text.append(" ")
+            default: break
             }
         }
+        return text.finished
     }
 
     /// As to a browser, only the name counts: attributes change nothing, and `</br>` is a break too.
@@ -127,60 +123,58 @@ struct NodeReader {
     }
 
     private func alternativeText(of node: SyntaxNode) -> String {
-        let content = node.children.map { child in
+        var text = ""
+        for (child, isEntering) in node.events {
             switch child.kind {
-            case .text, .inlineHTML: child.literal
-            case .code: "`\(child.literal)`"
-            case .softBreak: " "
-            case .lineBreak: "\n"
-            default: alternativeText(of: child)
+            case .strikethrough: text += "~"
+            case .text, .inlineHTML: text += isEntering ? child.literal : ""
+            case .code: text += isEntering ? "`\(child.literal)`" : ""
+            case .softBreak: text += isEntering ? " " : ""
+            case .lineBreak: text += isEntering ? "\n" : ""
+            default: break
             }
-        }.joined()
-        return node.kind == .strikethrough ? "~\(content)~" : content
+        }
+        return text
     }
 
     // MARK: Inline syntax
 
-    private func readInlines(of block: SyntaxNode, _ positions: InlinePositions, into leaf: inout Leaf) {
-        var literal: [Range<Int>] = []
-        collectInlines(in: block, positions, into: &leaf, literal: &literal)
-        readEscapesAndReferences(in: positions, outside: leaf.hidden + literal, into: &leaf)
-        leaf.hidden += positions.breakingBackslashes.map { $0..<($0 + 1) }
-    }
-
-    /// `literal` gathers where a backslash is a character like any other.
-    private func collectInlines(
-        in container: SyntaxNode, _ positions: InlinePositions, into leaf: inout Leaf, literal: inout [Range<Int>]
+    private func readInlines(
+        of block: SyntaxNode, _ edges: [Int: ContentEdges], _ positions: InlinePositions, into leaf: inout Leaf
     ) {
-        for child in container.children {
-            switch child.kind {
+        var literal: [Range<Int>] = []
+        for (node, isEntering) in block.events where isEntering {
+            switch node.kind {
             case .emphasis:
-                addDelimited(child, style: .emphasis, positions, to: &leaf)
+                addDelimited(node, style: .emphasis, edges, positions, to: &leaf)
             case .strong:
-                addDelimited(child, style: .strong, positions, to: &leaf)
+                addDelimited(node, style: .strong, edges, positions, to: &leaf)
             case .strikethrough:
-                addDelimited(child, style: .strikethrough, positions, to: &leaf)
+                addDelimited(node, style: .strikethrough, edges, positions, to: &leaf)
             case .link, .image:
-                addDelimited(child, style: .link(destination: child.destination), positions, to: &leaf)
-                if let range = positions.range(of: child), lines.bytes[range].first == UInt8(ascii: "<") {
+                addDelimited(node, style: .link(destination: node.destination), edges, positions, to: &leaf)
+                if let range = positions.range(of: node), lines.bytes[range].first == UInt8(ascii: "<") {
                     literal.append(range)
                 }
             case .code:
-                if let range = positions.range(of: child) {
+                if let range = positions.range(of: node) {
                     literal.append(range)
                     addCode(on: range, to: &leaf)
                 }
             case .inlineHTML:
-                positions.range(of: child).map { literal.append($0) }
+                positions.range(of: node).map { literal.append($0) }
             default:
                 break
             }
-            collectInlines(in: child, positions, into: &leaf, literal: &literal)
         }
+        // `literal` is where a backslash is a character like any other.
+        readEscapesAndReferences(in: positions, outside: leaf.hidden + literal, into: &leaf)
+        leaf.hidden += positions.breakingBackslashes.map { $0..<($0 + 1) }
     }
 
     private func addDelimited(
-        _ node: SyntaxNode, style: InlineSpan.Style, _ positions: InlinePositions, to leaf: inout Leaf
+        _ node: SyntaxNode, style: InlineSpan.Style, _ edges: [Int: ContentEdges], _ positions: InlinePositions,
+        to leaf: inout Leaf
     ) {
         guard let reported = positions.range(of: node) else { return }
         // A link or image with no text has nothing to show.
@@ -188,7 +182,7 @@ struct NodeReader {
             leaf.hidden.append(reported)
             return
         }
-        guard let inner = contentRange(of: node, positions) else { return }
+        guard let inner = contentRange(of: node, edges) else { return }
         // cmark gives emphasis all of the runs of marks it opens and closes with, though it may use
         // only the marks next to its content and leave the others as text.
         let outer = node.kind.markCount.map { (inner.lowerBound - $0)..<(inner.upperBound + $0) } ?? reported
@@ -256,43 +250,63 @@ struct NodeReader {
 
     // MARK: Positions
 
-    private func contentRange(of node: SyntaxNode, _ positions: InlinePositions) -> Range<Int>? {
-        guard let start = contentEdge(of: node, { $0.children }, \.lowerBound, outward: -1, positions),
-              let end = contentEdge(of: node, { $0.childrenBackwards }, \.upperBound, outward: 1, positions),
-              start <= end
-        else { return nil }
+    private typealias ContentEdges = (start: Int?, end: Int?)
+
+    private func contentRange(of node: SyntaxNode, _ edges: [Int: ContentEdges]) -> Range<Int>? {
+        guard let start = edges[node.id]?.start, let end = edges[node.id]?.end, start <= end else { return nil }
         return start..<end
     }
 
-    /// Where the content of `node` starts or ends. Emphasis at that edge reaches only as far as its
-    /// own marks go beyond its content, whatever cmark says. The strikethrough extension gives a
-    /// lone `~` no position, so text without one is counted by its length.
-    private func contentEdge<Children: Sequence<SyntaxNode>>(
+    /// Where the content of `block` and of each node under it starts and ends, by the node's `id`.
+    /// They are worked out from the innermost out, as emphasis at an edge of a node reaches only as
+    /// far as its own marks go beyond its content, whatever cmark says.
+    private func contentEdges(in block: SyntaxNode, _ positions: InlinePositions) -> [Int: ContentEdges] {
+        var edges: [Int: ContentEdges] = [:]
+        func read(_ node: SyntaxNode) {
+            var start = contentEdge(of: node, node.children, \.lowerBound, outward: -1, edges, positions)
+            var end = contentEdge(of: node, node.childrenBackwards, \.upperBound, outward: 1, edges, positions)
+            // A line break has no position, so one at an edge of a link's text is found by the brackets.
+            if node.kind == .link || node.kind == .image, let opening = positions.range(of: node)?.lowerBound {
+                let textStart = opening + (node.kind == .image ? 2 : 1)
+                if node.children.first(where: { _ in true })?.isLineBreak == true {
+                    start = textStart
+                }
+                if node.childrenBackwards.first(where: { _ in true })?.isLineBreak == true {
+                    end = lines.bytes[(end ?? textStart)...].firstIndex(of: UInt8(ascii: "]"))
+                }
+            }
+            edges[node.id] = (start, end)
+        }
+        for (node, isEntering) in block.events where !isEntering && node.hasChildren {
+            read(node)
+        }
+        read(block)
+        return edges
+    }
+
+    /// `children` are those of `node`, from the edge asked for.
+    private func contentEdge(
         of node: SyntaxNode,
-        _ children: (SyntaxNode) -> Children,
+        _ children: some Sequence<SyntaxNode>,
         _ bound: KeyPath<Range<Int>, Int>,
         outward: Int,
+        _ edges: [Int: ContentEdges],
         _ positions: InlinePositions
     ) -> Int? {
-        var container = node
-        var beyond = 0
-        while true {
-            let first = children(container).firstNonNil { child -> (node: SyntaxNode, range: Range<Int>)? in
-                if let range = positions.range(of: child) { return (child, range) }
-                // A hard break has no position either, but the backslash that makes one at the start
-                // of emphasis does.
-                if child.kind == .lineBreak, outward < 0, let start = positions.range(of: container)?.lowerBound,
-                   let backslash = positions.breakingBackslashes.first(where: { $0 >= start }) {
-                    return (child, backslash..<(backslash + 1))
-                }
-                if child.kind == .text { beyond += child.literal.utf8.count }
-                return nil
+        for child in children {
+            if let range = positions.range(of: child) {
+                guard let count = child.kind.markCount else { return range[keyPath: bound] }
+                let inner = outward < 0 ? edges[child.id]?.start : edges[child.id]?.end
+                return inner.map { $0 + outward * count }
             }
-            guard let first else { return nil }
-            guard let count = first.node.kind.markCount else { return first.range[keyPath: bound] + outward * beyond }
-            beyond += count
-            container = first.node
+            // A hard break has no position either, but the backslash that makes one at the start
+            // of emphasis does.
+            if child.kind == .lineBreak, outward < 0, let start = positions.range(of: node)?.lowerBound,
+               let backslash = positions.breakingBackslashes.first(where: { $0 >= start }) {
+                return backslash
+            }
         }
+        return nil
     }
 
     private func pathExtension(of source: String) -> String {
@@ -303,13 +317,8 @@ struct NodeReader {
     private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v"]
 }
 
-private extension Sequence {
-    func firstNonNil<Result>(_ transform: (Element) -> Result?) -> Result? {
-        for element in self {
-            if let result = transform(element) { return result }
-        }
-        return nil
-    }
+private extension SyntaxNode {
+    var isLineBreak: Bool { kind == .softBreak || kind == .lineBreak }
 }
 
 private extension SyntaxNode.Kind {

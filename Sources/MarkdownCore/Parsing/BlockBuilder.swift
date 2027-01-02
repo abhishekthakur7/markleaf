@@ -131,7 +131,7 @@ struct BlockBuilder {
             }
         }
         if list != nil {
-            list?.indentation = indentation.map { lines.utf16Range(utf8: $0, likelyIn: lineRange) }
+            list?.indentation = indentation.map { lines.utf16Range(utf8: $0) }
             list?.markers = takeMarkers(on: lineRange)
         }
         hidden.removeAll { $0.isEmpty }
@@ -148,12 +148,12 @@ struct BlockBuilder {
             kind: kind,
             range: range,
             quoteDepth: quoteDepth,
-            hiddenRanges: hidden.map { lines.utf16Range(utf8: $0, likelyIn: lineRange) },
+            hiddenRanges: hidden.map { lines.utf16Range(utf8: $0) },
             list: list,
-            spans: leaf.spans.map { InlineSpan(range: lines.utf16Range(utf8: $0.range, likelyIn: lineRange), style: $0.style) }
+            spans: leaf.spans.map { InlineSpan(range: lines.utf16Range(utf8: $0.range), style: $0.style) }
         )
         block.isEmphasised = leaf.isEmphasised
-        block.titleRange = leaf.title.map { lines.utf16Range(utf8: $0, likelyIn: lineRange) }
+        block.titleRange = leaf.title.map { lines.utf16Range(utf8: $0) }
         block.beginsTopLevelNode = topLevelLine == lineRange.lowerBound
         topLevelLine = nil
         blocks.append(block)
@@ -163,12 +163,12 @@ struct BlockBuilder {
         guard !pendingItems.isEmpty else { return [] }
         let markers = pendingItems.prefix { $0.marker.line <= lineRange.upperBound }.map { item in
             ListMarker(
-                range: lines.utf16Range(utf8: item.marker.range, likelyIn: lineRange),
+                range: lines.utf16Range(utf8: item.marker.range),
                 kind: item.kind,
                 level: item.containers.listLevel,
                 checkbox: item.marker.checkbox.map { checkbox in
                     Checkbox(
-                        range: lines.utf16Range(utf8: checkbox, likelyIn: lineRange),
+                        range: lines.utf16Range(utf8: checkbox),
                         isChecked: lines.bytes[checkbox.lowerBound + Checkbox.tickOffset].isCheck
                     )
                 }
